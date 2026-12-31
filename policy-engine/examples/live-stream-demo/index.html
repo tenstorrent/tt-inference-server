@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live video demo</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 15px system-ui, sans-serif; margin: 0; background: #0f0f12; color: #ddd; }
+  header { padding: 10px 16px; background: #1b1b22; display: flex; gap: 10px; align-items: center; }
+  header b { white-space: nowrap; }
+  header input { flex: 1; padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; }
+  button { padding: 8px 14px; background: #2d6cdf; color: #fff; border: 0; border-radius: 4px; cursor: pointer; font-size: 14px; }
+  button.stop { background: #b3392f; }
+  button.go { background: #2a8a4a; font-weight: 600; }
+  button.rec { background: #444; }
+  button.rec.on { background: #d12; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .55; } }
+  button:disabled { background: #444; cursor: default; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; }
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 74vh; background: #000; border-radius: 6px; overflow: hidden; }
+  .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity .35s; }
+  .stage video.front { opacity: 1; }
+  #second .stage { max-width: 520px; }
+  #overlay2 { margin: 8px 0 0; padding: 6px 10px; background: #14141a; border-left: 3px solid #2a8a4a; border-radius: 4px; font-size: 14px; color: #ddd; }
+  .hint { color: #8a8a99; font-size: 13px; margin: 6px 0 0; }
+  #overlay { margin: 10px 0 0; padding: 10px 14px; background: #1b1b22; border-left: 4px solid #2d6cdf; border-radius: 4px; font-size: 17px; min-height: 2.6em; color: #eee; }
+  .box { background: #1b1b22; padding: 12px 14px; margin-bottom: 14px; border-radius: 6px; }
+  .box h3 { margin: 0 0 8px; font-size: 13px; color: #8a8a99; text-transform: uppercase; letter-spacing: .04em; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 2px 6px 2px 0; vertical-align: top; }
+  td:first-child { color: #8a8a99; white-space: nowrap; }
+  #chatlog { height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
+  .msg { background: #26263a; border-radius: 10px; padding: 8px 12px; max-width: 95%; align-self: flex-start; }
+  .msg .who { font-size: 12px; color: #9a9ab0; margin-bottom: 2px; }
+  .msg .st { font-size: 12px; margin-top: 4px; color: #ffd866; }
+  .msg.used { background: #1f3a2a; } .msg.used .st { color: #6fdc8c; }
+  .msg.sys { background: transparent; color: #8a8a99; font-style: italic; padding: 2px 4px; }
+  .chat { display: flex; gap: 6px; margin-top: 8px; }
+  .chat input { padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; }
+  .chat input[name=text] { flex: 1; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chips button { background: #33334a; font-size: 13px; padding: 5px 10px; }
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  select { padding: 8px; background: #22222b; color: #eee; border: 1px solid #444; border-radius: 3px; flex: 1; }
+  .clip { padding: 3px 0; border-bottom: 1px solid #2a2a33; font-size: 13px; }
+  .playing { color: #6fdc8c; } .queued { color: #ddd; }
+  .err { color: #ff8a80; }
+  #testlog div { padding: 3px 0; border-bottom: 1px solid #2a2a33; }
+  .pass { color: #6fdc8c; font-weight: 600; } .fail { color: #ff8a80; font-weight: 600; } .run { color: #ffd866; }
+  #tests button { margin: 0 6px 6px 0; }
+  .lower { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; padding: 0 16px 16px; }
+</style>
+</head>
+<body>
+<header>
+  <b>Live video</b>
+  <input id="character" title="Opening prompt: the scene the video starts with">
+  <button id="start">Start</button>
+  <button id="stop" class="stop" disabled>End</button>
+  <button id="rec" class="rec" title="Record this tab (video, chat and stats) and save it as a file">&#9679; Record</button>
+</header>
+<main>
+  <section>
+    <div class="stage"><video id="v0" class="front" muted playsinline></video><video id="v1" muted playsinline></video></div>
+    <div id="overlay">not started</div>
+    <div class="row" style="margin-top:8px">
+      <button id="snd" class="rec" title="Video starts muted so the browser always plays it">&#128263; Sound off</button>
+      <label>start playing after <select id="buf" style="flex:none"><option>1</option><option selected>2</option><option>3</option></select> clips are ready</label>
+    </div>
+    <div class="box" id="second" style="margin-top:14px">
+      <h3>Second stream (keeps the other renderer busy)</h3>
+      <div class="row">
+        <select id="scenario2"></select>
+        <button id="start2" class="go">Start 2nd stream</button>
+        <button id="stop2" class="stop" disabled>End</button>
+      </div>
+      <div class="stage"><video id="w0" class="front" muted playsinline></video><video id="w1" muted playsinline></video></div>
+      <div id="overlay2">not started</div>
+      <div class="hint" id="s2info"></div>
+    </div>
+  </section>
+  <section>
+    <div class="box">
+      <h3>Scenario (runs by itself)</h3>
+      <div class="row"><select id="scenario"></select></div>
+      <div class="row">
+        <button id="runscn" class="go">&#9654; Run scenario</button>
+        <button id="runboth" class="go" title="Runs the scenario and starts a second stream with another scenario, so both renderers work at once">&#9654;&#9654; Run on both renderers</button>
+        <button id="stopscn" disabled>Stop</button>
+      </div>
+      <div id="scnstate" style="color:#8a8a99;font-size:13px">Starts the stream with the opening prompt, then sends one direction per clip.</div>
+    </div>
+    <div class="box">
+      <h3>Chat: what should happen next</h3>
+      <div id="chatlog"><div class="msg sys">No directions yet.</div></div>
+      <form class="chat" id="chatform">
+        <input name="user" value="ann" size="5">
+        <input name="text" placeholder="describe what happens next" autocomplete="off">
+        <button>Send</button>
+      </form>
+      <div class="chips" id="chips"></div>
+    </div>
+    <div class="box">
+      <h3>Renderers (live)</h3>
+      <table id="rend"><tr><td>idle</td><td>start a stream</td></tr></table>
+      <div class="hint">One stream renders one clip at a time, because each clip starts from the last frame of the previous one. A second stream gives the other renderer its own work.</div>
+    </div>
+    <div class="box" id="simbox">
+      <h3>Simulate (mock side only)</h3>
+      <label><input type="checkbox" id="llmdown"> planner LLM is down (stream must continue from the previous beat)</label>
+      <label><input type="checkbox" id="failb"> renderer 2 (:18201) fails every job</label>
+      <label>render time per clip, seconds: <input id="rt" type="number" value="17" min="1" max="60" style="width:60px"></label>
+    </div>
+  </section>
+</main>
+<div class="lower">
+  <div class="box"><h3>Stream</h3><table id="stats"></table></div>
+  <div class="box"><h3>Clips from the server</h3><div id="clips">-</div></div>
+  <div class="box" id="tests"><h3>Checks (press, no typing)</h3>
+    <button data-t="chat">Chat steers a clip</button>
+    <button data-t="pressure">Backpressure</button>
+    <button data-t="cancel">End cancels jobs</button>
+    <button data-t="all" class="go">Run all checks</button>
+    <div id="testlog">"End cancels jobs" ends the stream, so it runs last.</div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const chatLog = [];
+
+const SCENARIOS = {
+  sea: { name: 'Boat at sea: calm, storm, rainbow',
+    opening: 'A small fishing boat on a calm sea at sunrise, wide cinematic shot, gentle waves, warm light',
+    steps: ['a pod of dolphins jumps out of the water next to the boat',
+            'dark storm clouds roll in and the wind picks up',
+            'lightning strikes in the distance and the waves get huge',
+            'the storm clears and a bright rainbow appears over the water',
+            'the boat sails into a quiet harbor at golden hour'] },
+  city: { name: 'City street: dawn to night',
+    opening: 'A quiet city street at dawn, empty, wet pavement, soft fog, wide shot',
+    steps: ['the first cars and a few people appear on the street',
+            'heavy rain starts and everyone opens umbrellas',
+            'the rain stops and the sun breaks through the clouds',
+            'it gets dark and colorful neon signs turn on',
+            'a street musician starts playing under an awning'] },
+  forest: { name: 'Forest: seasons and animals',
+    opening: 'A misty pine forest in the morning, sunbeams through the trees, slow camera move',
+    steps: ['a deer walks out between the trees',
+            'snow starts to fall softly over the forest',
+            'a fox runs across the snow',
+            'the snow melts and green leaves grow back',
+            'a campfire glows in a small clearing at dusk'] },
+};
+const GENERIC = ['the camera slowly zooms out', 'it starts to rain', 'night falls and lights turn on', 'a red balloon floats into the frame'];
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: {'content-type': 'application/json'}, body: body && JSON.stringify(body) });
+  const text = await r.text();
+  let json = null; try { json = JSON.parse(text); } catch {}
+  return { ok: r.ok, status: r.status, json };
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const norm = s => (s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const isActive = s => /queued|pending|running|progress|process|render/i.test(s || '');
+
+// One player per stream. Two stacked <video> elements: the next clip is
+// loaded into the hidden one and faded in when ready, and the finished one
+// keeps showing its last frame until then, so there is no black flash.
+function makePlayer(ids, overlayId, buffer) {
+  const vids = ids.map($), overlay = $(overlayId);
+  let cur = 0, sbSeq = null, sbReady = false;
+  const P = { sid: null, timer: null, hold: false, clipLen: 10, lastSeq: -1, playingSeq: null, stalls: 0,
+              startedAt: 0, firstClipAt: null, stallOpen: false, stallSince: 0, lastList: [], onTick: null,
+              seen: new Map(), blobs: new Map(), fetching: new Set() };
+  P.say = t => { overlay.textContent = t; };
+  P.cur = () => vids[cur];
+
+  function clear() {
+    for (const u of P.blobs.values()) URL.revokeObjectURL(u);
+    P.blobs.clear(); P.fetching.clear(); P.seen.clear();
+    vids.forEach((v, i) => {
+      v.pause(); if (v._url) URL.revokeObjectURL(v._url); v._url = null;
+      v.removeAttribute('src'); v.load(); v.classList.toggle('front', i === 0);
+    });
+    cur = 0; sbSeq = null; sbReady = false;
+    P.lastSeq = -1; P.playingSeq = null; P.stalls = 0; P.firstClipAt = null; P.stallOpen = false; P.lastList = [];
+  }
+  function loadStandby(n) {
+    const el = vids[1 - cur];
+    if (el._url) URL.revokeObjectURL(el._url);
+    el._url = P.blobs.get(n); el.src = el._url; sbSeq = n; sbReady = false;
+    el.onloadeddata = () => { if (sbSeq === n) { sbReady = true; if (P.playingSeq === null) swapIn(); } };
+    el.load();
+  }
+  function swapIn() {
+    if (!sbReady || P.hold) return;
+    const next = vids[1 - cur], old = vids[cur];
+    next.currentTime = 0; next.classList.add('front'); old.classList.remove('front');
+    next.play().catch(() => {}); old.pause();
+    cur = 1 - cur; P.playingSeq = sbSeq; sbSeq = null; sbReady = false;
+    if (P.firstClipAt === null) P.firstClipAt = Date.now();
+    P.stallOpen = false;
+  }
+  vids.forEach(v => v.onended = () => {
+    if (v !== vids[cur] || !P.sid || P.playingSeq === null) return;
+    const n = P.playingSeq;
+    P.lastSeq = n; P.playingSeq = null; P.blobs.delete(n); P.stallSince = Date.now();
+    if (sbReady) swapIn();
+    P.playNext(P.lastList);
+    api('DELETE', `/v1/streams/${P.sid}/clips/${n}`).then(P.tick);
+  });
+
+  P.gap = () => {
+    const ts = [...P.seen.values()].sort((a, b) => a - b);
+    return ts.length < 2 ? null : (ts[ts.length - 1] - ts[0]) / (ts.length - 1) / 1000;
+  };
+  async function prefetch(list) {
+    const floor = Math.max(P.lastSeq, P.playingSeq ?? -1);
+    const wanted = list.map(c => c.seq).filter(n => n > floor).sort((a, b) => a - b).slice(0, Math.max(2, buffer()));
+    for (const n of wanted) {
+      if (P.blobs.has(n) || P.fetching.has(n)) continue;
+      P.fetching.add(n);
+      const sid = P.sid;
+      fetch(`/v1/streams/${sid}/clips/${n}.mp4`).then(r => r.blob()).then(b => {
+        if (sid === P.sid) P.blobs.set(n, URL.createObjectURL(b));
+        P.fetching.delete(n);
+      }).catch(() => P.fetching.delete(n));
+    }
+  }
+  P.playNext = list => {
+    P.lastList = list;
+    if (P.hold) return;
+    const floor = Math.max(P.lastSeq, P.playingSeq ?? -1);
+    const avail = list.map(c => c.seq).filter(n => n > floor).sort((a, b) => a - b);
+    const ready = avail.filter(n => P.blobs.has(n));
+    const need = P.firstClipAt === null && Date.now() - P.startedAt < 90000 ? buffer() : 1;
+    if (sbSeq === null && ready.length && ready[0] === avail[0] && (P.playingSeq !== null || ready.length >= need)) loadStandby(ready[0]);
+    else if (sbSeq !== null && P.playingSeq === null && sbReady) swapIn();
+    const clip = list.find(c => c.seq === P.playingSeq);
+    const typical = P.gap();
+    if (P.playingSeq !== null) {
+      P.say(`playing clip ${P.playingSeq}: ${clip ? clip.prompt : ''}  ·  next clip: ${sbSeq !== null || ready.length ? 'ready' : 'rendering'}`);
+    } else if (P.firstClipAt === null) {
+      P.say(ready.length ? `buffering: ${ready.length}/${need} clips ready before playback starts` : `first clip is rendering (${((Date.now() - P.startedAt) / 1000).toFixed(0)} s)`);
+    } else {
+      if (!P.stallOpen) { P.stalls++; P.stallOpen = true; }
+      P.say(`next clip is still rendering, holding the last frame · waiting ${((Date.now() - P.stallSince) / 1000).toFixed(0)} s` + (typical ? ` (a new clip arrives about every ${typical.toFixed(0)} s)` : ''));
+    }
+  };
+  P.tick = async () => {
+    const sid = P.sid; if (!sid) return;
+    const [s, c] = await Promise.all([api('GET', '/v1/streams/' + sid), api('GET', `/v1/streams/${sid}/clips`)]);
+    if (sid !== P.sid) return;
+    if (!s.ok) { P.say('stream gone: ' + s.status); clearInterval(P.timer); return; }
+    const j = s.json, list = c.ok ? c.json.data : [];
+    P.clipLen = j.clip_seconds || P.clipLen;
+    for (const cl of list) if (!P.seen.has(cl.seq)) P.seen.set(cl.seq, Date.now() - cl.age_ms);
+    if (P.onTick) P.onTick(j, list);
+    await prefetch(list);
+    if (sid === P.sid) P.playNext(list);
+  };
+  P.start = async prompt => {
+    const r = await api('POST', '/v1/streams', { character: prompt });
+    if (!r.ok) { P.say('start failed: ' + r.status + ' ' + JSON.stringify(r.json)); return false; }
+    clear(); P.sid = r.json.id; P.startedAt = Date.now();
+    P.timer = setInterval(P.tick, 1000); P.tick(); startMon();
+    return true;
+  };
+  P.stop = async () => {
+    const sid = P.sid; if (!sid) return;
+    P.sid = null; clearInterval(P.timer);
+    await api('DELETE', '/v1/streams/' + sid);
+    clear(); P.say('ended'); stopMonIfIdle();
+  };
+  return P;
+}
+const main = makePlayer(['v0', 'v1'], 'overlay', () => +$('buf').value);
+const second = makePlayer(['w0', 'w1'], 'overlay2', () => +$('buf').value);
+main.say('not started');
+
+$('snd').onclick = () => {
+  const on = $('v0').muted;
+  document.querySelectorAll('.stage video').forEach(v => v.muted = !on);
+  $('snd').innerHTML = on ? '&#128266; Sound on' : '&#128263; Sound off';
+};
+
+function addMsg(who, text, cls) {
+  if (!chatLog.length) $('chatlog').innerHTML = '';
+  const entry = { who, text, usedSeq: null, el: document.createElement('div') };
+  entry.el.className = 'msg ' + (cls || '');
+  entry.el.innerHTML = '<div class="who"></div><div class="tx"></div><div class="st"></div>';
+  entry.el.querySelector('.who').textContent = who + ' · ' + new Date().toLocaleTimeString();
+  entry.el.querySelector('.tx').textContent = text;
+  entry.el.querySelector('.st').textContent = 'waiting for the next clip to be planned';
+  $('chatlog').append(entry.el); $('chatlog').scrollTop = 1e9;
+  chatLog.push(entry); return entry;
+}
+function sysMsg(text) {
+  if (!chatLog.length) $('chatlog').innerHTML = '';
+  const d = document.createElement('div'); d.className = 'msg sys'; d.textContent = text;
+  $('chatlog').append(d); $('chatlog').scrollTop = 1e9;
+}
+function markUsed(list) {
+  for (const e of chatLog) {
+    if (e.usedSeq !== null) continue;
+    const key = norm(e.text).slice(0, 30);
+    const hit = list.filter(c => norm(c.prompt).includes(key)).sort((a, b) => a.seq - b.seq)[0];
+    if (!hit) continue;
+    e.usedSeq = hit.seq; e.el.classList.add('used');
+    e.el.querySelector('.st').textContent = '✔ used by clip #' + hit.seq + ' (rendering on the Galaxy)';
+  }
+}
+
+async function sendChat(user, text) {
+  if (!main.sid) return false;
+  const e = addMsg(user, text);
+  const r = await api('POST', `/v1/streams/${main.sid}/chat`, { user, text });
+  if (!r.ok) { e.el.querySelector('.st').textContent = 'chat failed: ' + r.status; return false; }
+  return e;
+}
+
+function row(k, v, cls) { const tr = document.createElement('tr'); tr.innerHTML = '<td></td><td></td>'; tr.cells[0].textContent = k; tr.cells[1].textContent = v; if (cls) tr.cells[1].className = cls; return tr; }
+
+main.onTick = (j, list) => {
+  const gap = main.gap();
+  const t = $('stats'); t.innerHTML = '';
+  t.append(
+    row('status', j.status + (j.ended_because ? ' (' + j.ended_because + ')' : '')),
+    row('renderers', j.renderers), row('jobs rendering now', j.jobs_in_flight),
+    row('clips ready (not played)', j.clips_ready), row('clips produced', j.clips_produced),
+    row('clips failed', j.clips_failed, j.clips_failed ? 'err' : ''),
+    row('chat waiting for planner', j.chat_backlog),
+    row('last error', j.last_error || '-', j.last_error ? 'err' : ''),
+    row('player stalls', main.stalls, main.stalls ? 'err' : ''),
+    row('avg gap between new clips', gap === null ? '-' : gap.toFixed(1) + ' s (keeping up while at most ' + main.clipLen + ' s)'),
+    row('time to first clip', main.firstClipAt ? ((main.firstClipAt - main.startedAt) / 1000).toFixed(1) + ' s' : 'waiting...'));
+  const box = $('clips'); box.innerHTML = '';
+  for (const cl of list) {
+    const d = document.createElement('div');
+    d.className = 'clip ' + (cl.seq === main.playingSeq ? 'playing' : 'queued');
+    d.textContent = `#${cl.seq}${cl.seq === main.playingSeq ? ' (playing)' : ''}  ${cl.prompt}`;
+    box.append(d);
+  }
+  if (!list.length) box.textContent = 'none ready yet';
+  markUsed(list);
+};
+second.onTick = j => {
+  $('s2info').textContent = `${j.status} · rendering ${j.jobs_in_flight} · ready ${j.clips_ready} · produced ${j.clips_produced} · failed ${j.clips_failed} · stalls ${second.stalls}` + (j.last_error ? ' · ' + j.last_error : '');
+};
+
+// Per-renderer load, sampled from the media servers' own job lists.
+const mon = { timer: null, samples: 0, both: 0, busy: {} };
+function startMon() {
+  if (mon.timer) return;
+  mon.samples = 0; mon.both = 0; mon.busy = {};
+  mon.timer = setInterval(pollMon, 2000); pollMon();
+}
+function stopMonIfIdle() {
+  if (!main.sid && !second.sid && mon.timer) { clearInterval(mon.timer); mon.timer = null; }
+}
+async function pollMon() {
+  let res; try { res = await (await fetch('/check/jobs')).json(); } catch { return; }
+  const names = Object.keys(res); if (!names.length) return;
+  mon.samples++;
+  const t = $('rend'); t.innerHTML = '';
+  let busyNow = 0;
+  for (const u of names) {
+    const label = u.replace(/^https?:\/\//, '').replace(/:\d+$/, '');
+    const jobs = res[u];
+    if (!Array.isArray(jobs)) { t.append(row(label, 'unreachable: ' + (jobs.error || '?'), 'err')); continue; }
+    const act = jobs.filter(j => isActive(j.status)).length;
+    if (act) { busyNow++; mon.busy[u] = (mon.busy[u] || 0) + 1; }
+    t.append(row(label, (act ? 'rendering ' + act + ' job' : 'idle') + '  ·  busy ' + Math.round(100 * (mon.busy[u] || 0) / mon.samples) + '% of the time', act ? 'playing' : ''));
+  }
+  if (busyNow === names.length) mon.both++;
+  if (names.length > 1) t.append(row('all renderers busy at once', Math.round(100 * mon.both / mon.samples) + '% of the time'));
+}
+
+async function startMain() {
+  if (!await main.start($('character').value)) return false;
+  $('start').disabled = true; $('stop').disabled = false;
+  sysMsg('stream started: ' + $('character').value);
+  return true;
+}
+$('start').onclick = startMain;
+$('stop').onclick = async () => {
+  await main.stop();
+  $('start').disabled = false; $('stop').disabled = true; sysMsg('stream ended');
+};
+$('chatform').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, text = f.text.value.trim();
+  if (!text || !main.sid) return;
+  f.text.value = ''; await sendChat(f.user.value, text);
+};
+function renderChips() {
+  const box = $('chips'); box.innerHTML = '';
+  const s = SCENARIOS[$('scenario').value];
+  for (const t of [...s.steps, ...GENERIC]) {
+    const b = document.createElement('button'); b.textContent = t; b.type = 'button';
+    b.onclick = () => sendChat('ann', t);
+    box.append(b);
+  }
+}
+const keys = Object.keys(SCENARIOS);
+for (const [k, s] of Object.entries(SCENARIOS)) for (const id of ['scenario', 'scenario2']) { const o = document.createElement('option'); o.value = k; o.textContent = s.name; $(id).append(o); }
+$('scenario2').value = keys[1];
+$('scenario').onchange = () => { $('character').value = SCENARIOS[$('scenario').value].opening; renderChips(); };
+$('character').value = SCENARIOS.sea.opening; renderChips();
+
+$('start2').onclick = async () => {
+  if (await second.start(SCENARIOS[$('scenario2').value].opening)) { $('start2').disabled = true; $('stop2').disabled = false; }
+};
+$('stop2').onclick = async () => { await second.stop(); $('start2').disabled = false; $('stop2').disabled = true; };
+
+let scnStop = false;
+$('stopscn').onclick = () => { scnStop = true; };
+async function runScenario() {
+  const s = SCENARIOS[$('scenario').value], st = t => { $('scnstate').textContent = t; };
+  scnStop = false; $('runscn').disabled = true; $('runboth').disabled = true; $('stopscn').disabled = false;
+  try {
+    $('character').value = s.opening;
+    if (main.sid) await $('stop').onclick();
+    if (!await startMain()) return;
+    st('opening prompt sent, first clip renders (about 30 s)...');
+    const sent = [];
+    for (let i = 0; i < s.steps.length && !scnStop && main.sid; i++) {
+      await sleep(i === 0 ? 3000 : 1500);
+      const e = await sendChat('director', s.steps[i]);
+      if (!e) break;
+      sent.push(e); st(`direction ${i + 1}/${s.steps.length} sent: ${s.steps[i]}`);
+      const t0 = Date.now();
+      while (e.usedSeq === null && main.sid && !scnStop && Date.now() - t0 < 180000) await sleep(1000);
+    }
+    const used = sent.filter(e => e.usedSeq !== null).length;
+    const ok = !scnStop && used === s.steps.length;
+    st(scnStop ? 'stopped' : `${ok ? '✔ PASS' : '✘ FAIL'}: ${used}/${s.steps.length} directions ended up in a clip prompt`);
+    sysMsg(`scenario "${s.name}": ${used}/${s.steps.length} directions used; clips: ` + sent.map(e => e.usedSeq === null ? '-' : '#' + e.usedSeq).join(' '));
+  } finally { $('runscn').disabled = false; $('runboth').disabled = false; $('stopscn').disabled = true; }
+}
+$('runscn').onclick = runScenario;
+$('runboth').onclick = async () => {
+  if (second.sid) await $('stop2').onclick();
+  const other = keys[(keys.indexOf($('scenario').value) + 1) % keys.length];
+  $('scenario2').value = other;
+  await $('start2').onclick();
+  await runScenario();
+};
+
+async function mock() {
+  await api('POST', '/mock', { llm_down: $('llmdown').checked, fail_renderer: $('failb').checked ? 18201 : null, render_seconds: +$('rt').value });
+}
+['llmdown', 'failb', 'rt'].forEach(i => $(i).onchange = mock);
+
+let rec = null, recChunks = [], recTimer = null, recStart = 0;
+function recStop() { if (rec && rec.state !== 'inactive') rec.stop(); }
+$('rec').onclick = async () => {
+  if (rec && rec.state !== 'inactive') { recStop(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { alert('This browser cannot record the screen from a page (use Chrome or Edge).'); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true, preferCurrentTab: true }); }
+  catch (e) { $('overlay').textContent = 'recording cancelled: ' + e.name; return; }
+  const type = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 4000000 });
+  recChunks = [];
+  rec.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
+  rec.onstop = () => {
+    clearInterval(recTimer); stream.getTracks().forEach(t => t.stop());
+    $('rec').classList.remove('on'); $('rec').innerHTML = '&#9679; Record';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(recChunks, { type: 'video/webm' }));
+    a.download = 'live-video-demo-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.webm';
+    document.body.append(a); a.click(); a.remove();
+  };
+  stream.getVideoTracks()[0].onended = recStop;
+  rec.start(1000); recStart = Date.now();
+  $('rec').classList.add('on');
+  recTimer = setInterval(() => { const s = Math.floor((Date.now() - recStart) / 1000); $('rec').textContent = '■ Stop ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }, 500);
+  $('rec').textContent = '■ Stop 0:00';
+};
+
+function tlog(text, cls) { const d = document.createElement('div'); d.className = cls || ''; d.textContent = text; $('testlog').append(d); return d; }
+async function streamInfo() { const r = await api('GET', '/v1/streams/' + main.sid); return r.ok ? r.json : null; }
+async function clipList() { const r = await api('GET', `/v1/streams/${main.sid}/clips`); return r.ok ? r.json.data : []; }
+const TESTS = {
+  async chat() {
+    if (!main.sid) return ['fail', 'start the stream first'];
+    const word = 'balloon', t0 = Date.now(), before = (await streamInfo()).clips_produced;
+    await sendChat('test', 'a red ' + word + ' floats into the frame');
+    tlog('  waiting for a clip planned after it...', 'run');
+    while (Date.now() - t0 < 300000) {
+      if (!main.sid) return ['fail', 'stream ended'];
+      const hit = (await clipList()).find(c => c.seq >= before && c.prompt.toLowerCase().includes(word));
+      if (hit) return ['pass', `clip #${hit.seq} prompt contains "${word}" after ${((Date.now() - t0) / 1000).toFixed(0)} s`];
+      await sleep(2000);
+    }
+    return ['fail', 'no clip with the chat text within 300 s'];
+  },
+  async pressure() {
+    if (!main.sid) return ['fail', 'start the stream first'];
+    main.hold = true; main.cur().pause(); const t0 = Date.now(); let last = -1, still = 0, j;
+    tlog('  playback held, waiting for the queue to fill...', 'run');
+    try {
+      while (Date.now() - t0 < 360000) {
+        j = await streamInfo(); if (!j) return ['fail', 'stream ended'];
+        if (j.jobs_in_flight === 0 && j.clips_ready > 0 && j.clips_ready === last) { if (++still >= 3) break; } else still = 0;
+        last = j.clips_ready; await sleep(3000);
+      }
+      if (still < 3) return ['fail', `queue never settled: ready ${j && j.clips_ready}, rendering ${j && j.jobs_in_flight}`];
+      const full = `${j.clips_ready} clips ready, 0 jobs rendering (rendering paused)`;
+      main.hold = false; await main.cur().play().catch(() => {}); main.playNext(main.lastList);
+      for (let i = 0; i < 40; i++) { await sleep(3000); const k = await streamInfo(); if (k && k.jobs_in_flight > 0) return ['pass', `${full}; after a clip was consumed rendering resumed (${k.jobs_in_flight} rendering)`]; }
+      return ['fail', full + ', but rendering did not resume after a clip was consumed'];
+    } finally { main.hold = false; }
+  },
+  async cancel() {
+    if (!main.sid) return ['fail', 'start the stream first'];
+    tlog('  ending the stream and asking each media server for its jobs...', 'run');
+    if (second.sid) await $('stop2').onclick();
+    $('stop').click(); const t0 = Date.now(); let res;
+    const active = s => /queued|pending|running|progress|process|render/i.test(s || '');
+    while (Date.now() - t0 < 60000) {
+      await sleep(3000);
+      res = await (await fetch('/check/jobs')).json();
+      const names = Object.keys(res), bad = names.filter(u => !Array.isArray(res[u]));
+      if (bad.length) return ['fail', 'cannot read jobs from ' + bad.join(', ') + ': ' + res[bad[0]].error];
+      const act = names.reduce((n, u) => n + res[u].filter(j => active(j.status)).length, 0);
+      if (act === 0) return ['pass', 'no active jobs left on ' + names.length + ' server(s) after ' + ((Date.now() - t0) / 1000).toFixed(0) + ' s: ' + names.map(u => u.replace(/^https?:\/\//, '').replace(/:\d+$/, '') + ' ' + res[u].length + ' jobs').join(', ')];
+    }
+    return ['fail', 'jobs still active 60 s after the stream ended'];
+  },
+};
+let testRunning = false;
+async function runTest(name) {
+  const label = { chat: 'Chat steers a clip', pressure: 'Backpressure', cancel: 'End cancels jobs' }[name];
+  const row = tlog('▶ ' + label, 'run');
+  const [res, why] = await TESTS[name]();
+  row.className = res; row.textContent = (res === 'pass' ? '✔ PASS ' : '✘ FAIL ') + label + ' — ' + why;
+  return res;
+}
+document.querySelectorAll('#tests button').forEach(b => b.onclick = async () => {
+  if (testRunning) return; testRunning = true;
+  document.querySelectorAll('#tests button').forEach(x => x.disabled = true);
+  try { for (const n of b.dataset.t === 'all' ? ['chat', 'pressure', 'cancel'] : [b.dataset.t]) await runTest(n); }
+  finally { testRunning = false; document.querySelectorAll('#tests button').forEach(x => x.disabled = false); }
+});
+fetch('/mock').then(r => r.json()).then(m => { if (m.real) { $('simbox').style.display = 'none'; document.title += ' (REAL media server)'; } });
+</script>
+</body>
+</html>

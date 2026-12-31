@@ -5,6 +5,7 @@
 
 pub mod enhance;
 pub mod enhancer_status;
+pub mod live_stream;
 pub mod pup_status;
 pub mod respond;
 
@@ -21,6 +22,9 @@ pub fn register(registry: &mut Registry) {
             Ok(Arc::new(enhancer_status::EnhancerStatusHandler::build(
                 ctx, with,
             )?))
+        })
+        .register_handler("live_stream", |ctx, with| {
+            Ok(Arc::new(live_stream::LiveStreamHandler::build(ctx, with)?))
         })
         .register_handler("pup_status", |ctx, with| {
             Ok(Arc::new(pup_status::PupStatusHandler::build(ctx, with)?))

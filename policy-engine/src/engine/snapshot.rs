@@ -274,6 +274,7 @@ impl Snapshot {
                 policy: &policy.name,
                 base_dir: &loaded.base_dir,
                 llms: &llms,
+                upstreams: &upstreams,
                 metrics,
                 require_secrets: opts.require_secrets,
             };
@@ -436,6 +437,7 @@ struct CtxFactory<'a> {
     policy: &'a str,
     base_dir: &'a Path,
     llms: &'a HashMap<String, Arc<LlmClient>>,
+    upstreams: &'a HashMap<String, Arc<Upstream>>,
     metrics: &'a Metrics,
     require_secrets: bool,
 }
@@ -447,6 +449,7 @@ impl CtxFactory<'_> {
             label,
             self.base_dir,
             self.llms,
+            self.upstreams,
             self.metrics,
             self.require_secrets,
         )
