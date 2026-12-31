@@ -1303,7 +1303,8 @@
         "ornith15_35b_a3b_qb2",
         "nemotron35_lightning_qb2",
         "nanbeige43_33b_qb2",
-        "inkling2_mini_qb2"
+        "inkling2_mini_qb2",
+        "muse_glimmer15_30b_qb2"
       ],
       "models": [
         "Qwen/Qwen3.6-35B-A3B",
@@ -1312,7 +1313,8 @@
         "ornith-ai/Ornith-1.5-35B-A3B",
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
         "Nanbeige/Nanbeige4.3-33B",
-        "thinkingmachines/Inkling-2-Mini"
+        "thinkingmachines/Inkling-2-Mini",
+        "meta-models/Muse-Glimmer-1.5-30B"
       ],
       "test_cases": [
         {
@@ -1325,6 +1327,97 @@
               "enable_thinking": false
             }
           }
+        }
+      ]
+    },
+    {
+      "impls": [
+        "gemma4_12b_p300"
+      ],
+      "models": [
+        "gemma4_12b"
+      ],
+      "devices": [
+        "p300"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "gemma4_12b_p300 (agentic-models gemma_4_12b_it_p300) on one p300 card; the first single-card agentic-models matrix. Same test_config as the Gemma 4 matrix above (the Gemma 4 template's enable_thinking switch). Known failures are waived in the dev spec known_issues.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "devices": [
+        "p300"
+      ],
+      "impls": [
+        "qwen4_35b_a3b_p300"
+      ],
+      "models": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "qwen4_35b_a3b_p300 (agentic-models qwen4_35b_a3b_p300) on one p300 card. Same test_config as the QB2 agentic-models matrix above (the Qwen4 template's enable_thinking switch: false = reasoning_effort off); the bring-up passed 22/22 with it, no waivers.",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "devices": [
+        "p150"
+      ],
+      "impls": [
+        "gemma4_12b_p150"
+      ],
+      "models": [
+        "gemma4_12b"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "The single-chip (p150) agentic-models gemma-4-12B-it spec (gemma4_12b_p150).",
+          "test_config": {
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "devices": [
+        "p300x2"
+      ],
+      "impls": [
+        "nemochonk_nano_qb2"
+      ],
+      "models": [
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off by the server default)",
+          "_comment": "Mistral tokenizer: vLLM refuses any request-level chat_template_kwargs, so the suite sends none (as for the other Mistral rows). The serving entry's default_chat_template_kwargs turns thinking off; the package prefills an empty reasoning block for that default."
         }
       ]
     }
