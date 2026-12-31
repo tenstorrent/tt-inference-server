@@ -279,6 +279,18 @@ def _is_cpp_media_spec(model_spec) -> bool:
         return device in _CPP_EMBEDDING_DEVICE_IDS
     if model_name in _CPP_TTS_RUNNER_BY_MODEL_NAME:
         return device in _CPP_TTS_DEVICE_IDS
+    # Single-host Python release comparison for the missing video baselines.
+    if device == "blackhole_galaxy" and model_name in {
+        "MiniMax-H3-FL2VA-HyperFlow",
+        "MiniMax-H3-Ref2VA-FastH3-Omni",
+        "MiniMax-H3-T2VA-FastH3",
+        "Wan2.2-I2V-AniSora-V3.2",
+        "Wan2.2-I2V-Distill-LightX2V",
+        "Wan2.2-I2V-Lightning",
+        "Wan2.2-I2V-LoRA",
+        "mochi-1-preview",
+    }:
+        return False
     if model_name in _CPP_VIDEO_RUNNERS:
         return device in _CPP_VIDEO_RUNNERS[model_name][1]
     return False
