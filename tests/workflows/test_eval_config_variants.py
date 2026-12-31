@@ -58,6 +58,7 @@ QB2_ONLY_REPOS = {
     "ornith-ai/Ornith-1.5-9B": "ornith15_9b_qb2",
     "ornith-ai/Ornith-1.5-35B-A3B": "ornith15_35b_a3b_qb2",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": "nemotron35_lightning_qb2",
+    "tencent/Hy4.1-flash": "hy41_flash_qb2",
     "thinkingmachines/Inkling-2-Mini": "inkling2_mini_qb2",
     "mistralai/NemoChonk-Nano-95B-A7B-Preview": "nemochonk_nano_qb2",
     "meta-models/Muse-Glimmer-1.5-30B": "muse_glimmer15_30b_qb2",
@@ -296,6 +297,7 @@ def test_qb2_only_repos_have_no_other_profile():
             "terminal_bench_2_1",
             "swe_bench_verified",
         ],
+        "tencent/Hy4.1-flash": ["terminal_bench_2_1", "swe_bench_pro"],
         "thinkingmachines/Inkling-2-Mini": ["terminal_bench_2_1", "swe_bench_verified"],
         "mistralai/NemoChonk-Nano-95B-A7B-Preview": [
             "terminal_bench_2_1",

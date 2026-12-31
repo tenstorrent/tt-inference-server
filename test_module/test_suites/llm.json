@@ -1331,6 +1331,30 @@
       ]
     },
     {
+      "devices": [
+        "p300x2"
+      ],
+      "impls": [
+        "hy41_flash_qb2"
+      ],
+      "models": [
+        "tencent/Hy4.1-flash"
+      ],
+      "test_cases": [
+        {
+          "template": "VLLMParamConformanceTest",
+          "enabled": true,
+          "description": "vLLM chat/completions parameter conformance (thinking off per request)",
+          "_comment": "tencent/Hy4.1-flash (agentic-models hy4_1_flash) on QB2. Its own matrix because its chat template turns thinking off with reasoning_effort no_think, not enable_thinking (the bring-up ran the API tests the same way).",
+          "test_config": {
+            "chat_template_kwargs": {
+              "reasoning_effort": "no_think"
+            }
+          }
+        }
+      ]
+    },
+    {
       "impls": [
         "gemma4_12b_p300"
       ],

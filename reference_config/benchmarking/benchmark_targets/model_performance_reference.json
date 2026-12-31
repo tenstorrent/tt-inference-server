@@ -10642,5 +10642,43 @@
                 }
             }
         ]
+    },
+    "tencent/Hy4.1-flash": {
+        "p300x2": [
+            {
+                "_comment": [
+                    "One gated point, 128/128 at 1 user, like the other QB2 agentic-models entries; the release sweep is reported ungated.",
+                    "Theoretical: bf16 weight-streaming roofline on the 4-chip mesh at ~560 GB/s per chip, the P300X2 convention, over the decoder plus the LM head (input embedding and vision tower excluded); parameter counts from the bring-up's served-speed formula (REPORT.md of tt-metal 23506c65a6d, checkpoint e0835510):",
+                    "per decoded token 11.31B params read = 22.62 GB bf16, 5.655 GB per chip = 10.10 ms per step = 99.0 t/s/u.",
+                    "TTFT (MoE convention, as K2-Horizon-MoVA and Inkling): one full read of all weights a 127-token prompt touches, 155.6B params = 311.2 GB bf16, 77.8 GB per chip = 138.9 ms.",
+                    "The deployed precision streams fewer bytes (experts bfp4, the rest bfp8), so measured decode exceeds the bf16 theoretical.",
+                    "theoretical sets the functional (10% = 9.9 t/s/u, 10x = 1389 ms) and complete (50% = 49.5 t/s/u, 2x = 277.9 ms) tiers; the measured block gates only at TOP_PERF (tolerance 0.3).",
+                    "Measured: bring-up measurement, kept as the target (builder, Dec 29: a missed target must not move the target); release run 52428981211 measured 91.6 ms / 162.57 t/s/u, target tier missed on TTFT, COMPLETE met. Bring-up build a4b9b169314 through the server on the bring-up QB2, 2026-12-28 00:30Z, 128/128 c1, 100 random prompts: first token 70 ms, 162.6 t/s/u (a second run: 73 ms, 163.4). The bring-up ran the fitted experts; the plain ones are the same size and read the same bytes.",
+                    "Tier: COMPLETE with >= 15% margin on both in the bring-up: TTFT 70 vs <= 277.9 ms (75% under), decode 162.6 vs >= 49.5 t/s/u (3.3x); confirmed on CI in release run 52428981211 (91.6 ms, 67% under; 162.57 t/s/u, 3.3x)."
+                ],
+                "isl": 128,
+                "osl": 128,
+                "max_concurrency": 1,
+                "num_prompts": 8,
+                "task_type": "text",
+                "impl": "hy41_flash_qb2",
+                "image_height": null,
+                "image_width": null,
+                "images_per_prompt": null,
+                "targets": {
+                    "theoretical": {
+                        "ttft_ms": 138.9,
+                        "tput_user": 99.0,
+                        "tput": 99.0
+                    },
+                    "measured": {
+                        "ttft_ms": 70.0,
+                        "tput_user": 162.6,
+                        "tput": 162.6,
+                        "tolerance": 0.3
+                    }
+                }
+            }
+        ]
     }
 }
