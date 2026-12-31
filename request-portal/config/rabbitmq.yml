@@ -2,6 +2,7 @@ version: 1
 rabbitmq:
   url_env: REQUEST_PORTAL_AMQPS_URL
   exchange: request-portal
+  max_message_size: 16MiB # Must not exceed the broker limit, including portal framing.
   tls:
     ca_file: /run/secrets/rabbitmq/ca.pem
     cert_file: /run/secrets/rabbitmq/client.pem

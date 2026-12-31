@@ -194,6 +194,9 @@ pub fn validate(c: &Config, mode: Mode) -> Result<(), ConfigError> {
         if !c.kafka.brokers.is_empty() {
             p.push("configure either rabbitmq or kafka, never both".into());
         }
+        if r.max_message_size.0 == 0 || r.max_message_size.0 > 536_870_912 {
+            p.push("rabbitmq.max_message_size must be between 1 byte and 512 MiB".into());
+        }
         if !valid_topic_name(&r.exchange) || r.exchange.starts_with("amq.") {
             p.push("rabbitmq.exchange must be a non-reserved name".into());
         }
@@ -914,7 +917,12 @@ jobs:
     fn rabbitmq_transport() {
         let yaml = include_str!("../../config/rabbitmq.yml");
         let cfg = parse(yaml).unwrap();
-        assert!(cfg.rabbitmq.unwrap().tls.verify_hostname);
+        let rabbit = cfg.rabbitmq.unwrap();
+        assert!(rabbit.tls.verify_hostname);
+        assert_eq!(rabbit.max_message_size.0, 16 * 1024 * 1024);
+        for size in ["0", "513MiB"] {
+            assert!(parse(&yaml.replace("16MiB", size)).is_err());
+        }
         for extra in ["kafka: {brokers: localhost:9092}", ""] {
             let bad = if extra.is_empty() {
                 yaml.replace("exchange: request-portal", "exchange: amq.topic")

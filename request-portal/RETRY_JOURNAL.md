@@ -10,6 +10,8 @@ processor:
   retry_journal_dir: /shared/private/portal-retry
 ```
 
+On Unix, run all processors and recovery tools sharing this directory under the **same effective filesystem UID**, including across hosts and for Kafka deployments. Journal state and `.letter` files are created with mode `0600`. Shared directory group access alone is insufficient. Before upgrading, stop all writers and verify ownership and read/write access to existing state, lock, temporary and index files under that UID. Correct mismatched ownership before restarting. A permission error stalls recovery and withholds the source acknowledgement.
+
 The per-topic `retry.max_attempts` limits HTTP dispatches including the initial request. The processor locks the request UUID, saves the next reservation before sending HTTP and resumes the count on redelivery. Each new UUID starts with zero used slots. Broker publication retries do not consume HTTP attempts. Omitting the setting keeps the previous per-delivery behavior.
 
 The journal contains counts, pending DLQ metadata and terminal markers. Payloads, prompts and HTTP headers are excluded. If journal I/O fails, handling waits instead of spending an unrecorded attempt or committing the source. Monitor I/O and inode consumption. A durable file and a lock file remain per UUID. For isolated runs remove the directory only after all processors have stopped and redelivery is no longer possible. Production deployments need an explicit retention and compaction policy.

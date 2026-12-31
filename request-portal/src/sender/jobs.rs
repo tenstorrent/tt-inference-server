@@ -466,17 +466,26 @@ impl Sender {
             Bytes::copy_from_slice(owner.as_bytes()),
         );
         let started = Instant::now();
-        self.produce(record, waiting.id, &jobs.topic, remaining)
-            .await?;
+        match self
+            .produce(record, waiting.id, &jobs.topic, remaining)
+            .await
+        {
+            Err(crate::bus::SendError::Unroutable) => {
+                jobs.forget_owner(key, owner);
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+            Ok(()) => {}
+        }
         let left = remaining.saturating_sub(started.elapsed());
-        // Only status checks use the short poll timeout. Downloads can be
-        // large. Mutations get the full budget and must not race a retry.
-        let wait = if envelope.method != Method::GET {
-            left
-        } else if matches!(envelope.job, Some(JobCall::One { probe: Some(_) })) {
-            left / 2
-        } else {
+        // Only status polls reserve time for a second lookup. Never race
+        // an in-flight download or mutation with a broadcast.
+        let status_poll = envelope.method == Method::GET
+            && matches!(envelope.job, Some(JobCall::One { probe: None }));
+        let wait = if status_poll {
             (left / 2).min(jobs.owner_poll_timeout)
+        } else {
+            left
         };
         match tokio::time::timeout(wait, waiting.rx.recv()).await {
             Ok(None) => Err(shutting_down()),
@@ -502,6 +511,14 @@ impl Sender {
                     StatusCode::GATEWAY_TIMEOUT,
                     "job_outcome_unknown",
                     "job operation may have run; check job status before retrying",
+                ),
+            )),
+            _ if !status_poll => Err(reject(
+                Rejection::Timeout,
+                ApiError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "timeout",
+                    "job download timed out",
                 ),
             )),
             // A timeout says nothing about ownership. Keep the hint until

@@ -38,6 +38,7 @@ pub struct RabbitBus {
 struct Publisher {
     channel: Channel,
     exchange: String,
+    max_message_size: usize,
     queues: Vec<String>,
     completion: String,
     jobs: Option<String>,
@@ -97,6 +98,7 @@ impl RabbitBus {
             publisher: Arc::new(Publisher {
                 channel,
                 exchange: r.exchange.clone(),
+                max_message_size: r.max_message_size.as_usize(),
                 queues: config
                     .topics
                     .keys()
@@ -359,6 +361,13 @@ pub(crate) fn decode(data: Vec<u8>, tag: i64) -> Option<Delivery> {
     })
 }
 
+fn check_size(data: &[u8], limit: usize) -> Result<(), SendError> {
+    if data.len() > limit {
+        return Err(SendError::TooLarge);
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl Producer for Publisher {
     async fn send(&self, r: OutRecord) -> Result<(), SendError> {
@@ -368,6 +377,8 @@ impl Producer for Publisher {
             return Err(SendError::Failed("invalid completion destination".into()));
         }
         let durable = self.queues.iter().any(|q| q == r.topic.as_ref());
+        let targeted = self.jobs.as_deref() == Some(r.topic.as_ref())
+            && r.headers.get(key::POLL_OWNER).is_some();
         let key = if completion {
             instance_key(
                 &self.completion,
@@ -375,8 +386,6 @@ impl Producer for Publisher {
             )
             .map_err(|e| SendError::Failed(e.into()))?
         } else if self.jobs.as_deref() == Some(r.topic.as_ref()) {
-            // A missing binding is transient. Let the sender's poll timeout
-            // trigger discovery with a fresh ID on the shared key.
             job_key(&r.topic, &r.headers).map_err(|e| SendError::Failed(e.into()))?
         } else {
             r.topic.to_string()
@@ -394,14 +403,16 @@ impl Producer for Publisher {
         } else {
             encode(&r.key, &r.headers, r.timestamp_ms, &r.payload).into()
         };
+        // An oversized AMQP publish closes the channel shared by all callers.
+        check_size(&data, self.max_message_size)?;
         let fail = |_: lapin::Error| SendError::Failed("RabbitMQ publish failed".into());
         match self
             .channel
             .basic_publish(
                 self.exchange.as_str().into(),
-                key.into(),
+                key.as_str().into(),
                 BasicPublishOptions {
-                    mandatory: durable,
+                    mandatory: durable || targeted,
                     ..Default::default()
                 },
                 &data,
@@ -413,6 +424,15 @@ impl Producer for Publisher {
             .map_err(fail)?
         {
             Confirmation::Ack(None) => Ok(()),
+            // Only a matching NO_ROUTE return proves no processor received
+            // this operation. A missing confirm is ambiguous.
+            Confirmation::Ack(Some(msg))
+                if msg.reply_code == 312
+                    && msg.delivery.routing_key.as_str() == key
+                    && msg.delivery.data.as_slice() == data.as_ref() =>
+            {
+                Err(SendError::Unroutable)
+            }
             _ => Err(SendError::Failed(
                 "unroutable or unconfirmed RabbitMQ publication".into(),
             )),
@@ -530,6 +550,20 @@ mod tests {
             "request-portal.jobs:processor-dc1"
         );
         assert!(job_key(&"x".repeat(249), &h).is_err());
+    }
+
+    #[test]
+    fn publish_limit_includes_framing_and_allows_the_next_message() {
+        let headers = Headers::default();
+        let frame = encode(b"id", &headers, 123, &[]);
+        let limit = frame.len() + 8;
+        let large = encode(b"id", &headers, 123, &[0; 9]);
+        assert!(matches!(
+            check_size(&large, limit),
+            Err(SendError::TooLarge)
+        ));
+        let small = encode(b"id", &headers, 123, &[0; 8]);
+        assert!(check_size(&small, limit).is_ok());
     }
 
     #[test]

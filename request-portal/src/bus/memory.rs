@@ -259,10 +259,10 @@ impl Producer for MemoryBus {
             if self.queue_mode && casts.contains_key(&*rec.topic) {
                 let key = super::rabbit::job_key(&rec.topic, &rec.headers)
                     .map_err(|e| SendError::Failed(e.into()))?;
-                // An unbound transient key drops the poll, as on RabbitMQ.
-                let Some(target) = casts.get(&key) else {
-                    return Ok(());
-                };
+                let target = casts.get(&key).ok_or(SendError::Unroutable)?;
+                if key != rec.topic.as_ref() && target.tx.receiver_count() == 0 {
+                    return Err(SendError::Unroutable);
+                }
                 Some(target.clone())
             } else {
                 casts.get(&*rec.topic).cloned()
@@ -313,15 +313,6 @@ struct MemoryTasks {
 
 #[async_trait]
 impl Consumer for MemoryTasks {
-    async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
-        use tokio::sync::mpsc::error::TryRecvError;
-        match self.topic.rx.lock().await.try_recv() {
-            Ok(d) => Ok(Some(d)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(RecvError::Closed),
-        }
-    }
-
     async fn recv(&self) -> Result<Delivery, RecvError> {
         self.topic
             .rx
@@ -517,6 +508,20 @@ mod tests {
             payload: Bytes::from(format!("payload-{key}")),
             timestamp_ms: 1,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_topic_never_waits_during_an_admission_poll() {
+        let bus = MemoryBus::new("done", 1);
+        let idle = bus.tasks("idle", "g", 1).await.unwrap();
+        let busy = bus.tasks("busy", "g", 1).await.unwrap();
+        bus.send(record("busy", "1", None)).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(idle.poll_task().await.unwrap().is_none());
+        assert!(busy.poll_task().await.unwrap().is_some());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        bus.send(record("idle", "2", None)).await.unwrap();
+        assert!(idle.poll_task().await.unwrap().is_some());
     }
 
     #[tokio::test]

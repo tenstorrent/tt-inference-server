@@ -47,9 +47,10 @@ Authorization denial is final. The owner's response, including a failed
 operation, is returned without repeating the operation.
 
 Targeted status polls wait up to `jobs.owner_poll_timeout` (default 250 ms),
-capped at half the remaining deadline. Downloads can use half the remaining
-time before rediscovery. Targeted mutations use the full remaining deadline.
-If the reply never arrives, the Sender returns HTTP 504 `job_outcome_unknown`.
+capped at half the remaining deadline. Downloads and mutations have the full
+remaining time. A matching mandatory return (NO_ROUTE) triggers immediate
+discovery. A download timeout returns 504 without a second transfer.
+If a mutation reply never arrives, the Sender returns HTTP 504 `job_outcome_unknown`.
 Check job status before retrying. There is no automatic broadcast on a
 mutation timeout because the server may already have acted.
 
@@ -110,7 +111,7 @@ Every pull adds a broker round trip and idle backoff can increase latency.
 
 ## Delivery
 
-* A durable direct exchange routes persistent tasks and plain JSON dead letters to same-named quorum queues. The processor explicitly publishes terminal metadata after its HTTP retry budget. Do not configure a broker dead-letter exchange forwarding raw requests to this queue. Set broker message limits high enough for media plus framing. Configure storage alarms and reject-publish overflow. Provisioning sets x-delivery-limit to -1 to avoid losing tasks on repeated restarts. Monitor poison messages.
+* A durable direct exchange routes persistent tasks and plain JSON dead letters to same-named quorum queues. The processor explicitly publishes terminal metadata after its HTTP retry budget. Do not configure a broker dead-letter exchange forwarding raw requests to this queue. Set `rabbitmq.max_message_size` (default 16 MiB) no higher than the broker's `max_message_size` on every node. The limit applies to the entire encoded message, including framing. To carry larger media, raise both limits and check the HTTP body limits. Oversized submissions fail with 413 and oversized completions use a small 502 response. Configure storage alarms and reject-publish overflow. Provisioning sets x-delivery-limit to -1 to avoid losing tasks on repeated restarts. Monitor poison messages.
 * Consumers on each durable queue compete regardless of Kafka group settings. Kafka partition, retention and replication settings do not provision RabbitMQ policies. Each sender binds an exclusive queue to `<completions>:<sender-instance>` (for example `request-portal.completions:sender-1`). Use unique live sender IDs and keep the combined key within 255 bytes. RabbitMQ requests omit `tt-reply-partition`. The processor routes by `tt-reply-to` and the sender correlates by request UUID. Only Kafka uses `sender.reply_partition` and `completions.partitions`. Drain outstanding requests and upgrade senders and processors together when switching from partition-based bindings. Job broadcasts bind one exclusive queue per subscriber. These transient messages can disappear when listeners leave. The wire format for non-DLQ messages is a four-byte big-endian metadata length, JSON array of key bytes, ordered header pairs and timestamp, then binary body.
 * Wait for publisher confirms and reject returned mandatory publications. Acknowledge each source delivery separately after terminal processing. Connection loss requires supervised restart. Delivery tags are channel-scoped. Only request UUIDs identify failures across restarts. A crash between confirmation and journal commit can repeat the same dead letter. Deduplicate by request UUID. No exactly-once execution guarantee.
 * Follow [journal storage requirements](RETRY_JOURNAL.md). Each confirmed failure also has an atomic UUID.letter metadata index for non-consuming inspection. Keep index and journal records until all corresponding redelivery and recovery windows have closed. Queue acknowledgement removes the original payload.
