@@ -106,6 +106,21 @@ impl MockInference {
     where
         F: Fn(&Seen) -> Answer + Send + Sync + 'static,
     {
+        Self::serve(script, false).await
+    }
+
+    /// Let a test control and count capacity probes as well as submissions.
+    pub async fn with_probes<F>(script: F) -> Self
+    where
+        F: Fn(&Seen) -> Answer + Send + Sync + 'static,
+    {
+        Self::serve(script, true).await
+    }
+
+    async fn serve<F>(script: F, scripted_probes: bool) -> Self
+    where
+        F: Fn(&Seen) -> Answer + Send + Sync + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let script: Arc<Script> = Arc::new(script);
@@ -142,6 +157,12 @@ impl MockInference {
                                 seen.clone(),
                             );
                             async move {
+                                if !scripted_probes && req.uri().path().ends_with("/tt-liveness") {
+                                    let ready = Bytes::from_static(
+                                        br#"{"model_ready":true,"queue_size":0}"#,
+                                    );
+                                    return Ok(http::Response::new(Full::new(ready)));
+                                }
                                 let (parts, body) = req.into_parts();
                                 let body = body
                                     .collect()
@@ -365,7 +386,6 @@ impl Upload {
 // ------------------------------------------------------------------ harness
 
 pub struct HarnessBuilder {
-    rabbit: bool,
     topics: String,
     routes: String,
     upstreams: String,
@@ -377,10 +397,6 @@ pub struct HarnessBuilder {
 }
 
 impl HarnessBuilder {
-    pub fn rabbit(mut self, on: bool) -> Self {
-        self.rabbit = on;
-        self
-    }
     /// The value of `topics:` (flow-style YAML).
     pub fn topics(mut self, v: &str) -> Self {
         self.topics = v.into();
@@ -430,7 +446,7 @@ impl HarnessBuilder {
             None => MockInference::echo().await,
         };
         let yaml = format!(
-            "version: 1\nkafka: {{ brokers: 'memory:0' }}\ncompletions: {}\ntopics: {}\nroutes: {}\nupstreams: {}\nsender: {}\nprocessor: {}\n",
+            "version: 1\nrabbitmq: {{ exchange: portal, url_env: AMQP_TEST }}\ncompletions: {}\ntopics: {}\nroutes: {}\nupstreams: {}\nsender: {}\nprocessor: {}\n",
             self.completions,
             self.topics,
             self.routes,
@@ -438,14 +454,6 @@ impl HarnessBuilder {
             self.sender,
             self.processor,
         );
-        let yaml = if self.rabbit {
-            yaml.replace(
-                "kafka: { brokers: 'memory:0' }",
-                "rabbitmq: { exchange: portal, url_env: AMQP_TEST }",
-            )
-        } else {
-            yaml
-        };
         let config = parse_with_env(&yaml, Path::new("test.yml"), Mode::Both, &|_| None)
             .unwrap_or_else(|e| panic!("bad test config: {e}\n{yaml}"));
         Harness::boot(config, mock, self.processors).await
@@ -480,24 +488,19 @@ pub struct ExtraSender {
 impl Harness {
     pub fn builder() -> HarnessBuilder {
         HarnessBuilder {
-            rabbit: false,
             topics: "{ image: { upstream: mock, concurrency: 16 } }".into(),
             routes: "[ { topic: image } ]".into(),
             upstreams: "{ mock: { url: '{mock}' } }".into(),
             sender: "{ request_timeout: 10s, admin_listen: null }".into(),
             processor: "{ admin_listen: null, graceful_shutdown: 5s }".into(),
-            completions: "{ partitions: 4 }".into(),
+            completions: "{}".into(),
             processors: 1,
             mock: None,
         }
     }
 
     async fn boot(config: Config, mock: MockInference, processors: usize) -> Self {
-        let bus = MemoryBus::new(
-            &config.completions.topic,
-            config.completions.partitions as usize,
-        )
-        .queue_mode(config.rabbitmq.is_some());
+        let bus = MemoryBus::new(&config.completions.topic);
         let metrics = Metrics::new("test");
         let Started {
             sender,

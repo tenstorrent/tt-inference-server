@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 # Send the calls that SUBMIT work to the request portal, which queues them on
-# Redpanda and runs them on the media server. The first applicable policy that
+# RabbitMQ and runs them on the media server. The first applicable policy that
 # has a `route` wins, and request stages run before routing, so the prompt
 # enhancers (priority 100) still rewrite the prompt on its way to the queue.
 #

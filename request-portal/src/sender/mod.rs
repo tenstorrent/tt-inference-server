@@ -14,7 +14,6 @@
 //! The request is registered *before* it is produced and the HTTP call stays
 //! open until its completion arrives, so to the caller the portal is a slow
 //! inference server, nothing more. RabbitMQ uses a sender-specific reply key.
-//! Kafka senders include the partition they read in every envelope.
 
 pub mod budget;
 pub mod handler;
@@ -43,7 +42,6 @@ use pending::Pending;
 /// The sender's limits and switches, resolved from the config.
 #[derive(Debug, Clone)]
 pub struct Options {
-    pub rabbitmq: bool,
     pub request_timeout: Duration,
     pub max_body_bytes: usize,
     /// Memory for request bodies held at once; see [`BufferBudget`].
@@ -59,7 +57,6 @@ impl Options {
     pub fn from_config(config: &Config) -> Self {
         let s = &config.sender;
         Self {
-            rabbitmq: config.rabbitmq.is_some(),
             request_timeout: s.request_timeout.0,
             max_body_bytes: s.max_body_bytes.as_usize(),
             max_buffered_bytes: s.max_buffered_bytes.as_usize(),
@@ -147,16 +144,13 @@ impl Sender {
 
     /// A record from the completions topic: hand it to the request waiting for it.
     pub fn on_completion(&self, d: Delivery) {
-        // Another sender instance may share this partition (instance ids hash
-        // to partitions, and collisions are harmless): skip its completions
-        // without decoding the body.
+        // Check the recipient before decoding the body.
         match Completion::addressee(&d) {
             Some(to) if to == &*self.reply.instance => {}
             Some(_) => return self.metrics.completion(CompletionResult::Foreign),
             None => {
                 tracing::warn!(
-                    partition = d.partition,
-                    offset = d.offset,
+                    delivery_tag = d.delivery_tag,
                     "completion without an addressee"
                 );
                 return self.metrics.completion(CompletionResult::Invalid);
@@ -181,24 +175,11 @@ impl Sender {
                 self.metrics.completion(result);
             }
             Err(e) => {
-                tracing::warn!(error = %e, partition = d.partition, offset = d.offset, "discarding an invalid completion");
+                tracing::warn!(error = %e, delivery_tag = d.delivery_tag, "discarding an invalid completion");
                 self.metrics.completion(CompletionResult::Invalid);
             }
         }
     }
-}
-
-/// Which partition of the completions topic an instance reads: FNV-1a of its
-/// id. Two instances may land on the same one; each then reads the other's
-/// completions and skips them by the `tt-reply-to` header, which costs a
-/// header comparison, not a decode.
-pub fn reply_partition_for(instance: &str, partitions: usize) -> i32 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in instance.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    (h % partitions.max(1) as u64) as i32
 }
 
 pub struct Started {
@@ -209,11 +190,7 @@ pub struct Started {
     pub presence: Option<Arc<dyn Consumer>>,
 }
 
-/// Wait for the brokers and topics, pick the reply partition, start reading it.
-///
-/// The returned sender is ready to take requests: its completion reader is
-/// already positioned at the end of its partition, so nothing a request
-/// produces from now on can be missed.
+/// Bind the exclusive reply queue before accepting requests.
 pub async fn start(
     config: &Config,
     bus: &dyn Bus,
@@ -245,25 +222,8 @@ pub async fn start(
         .await
         .context("the brokers are not ready")?;
 
-    let partition = if config.rabbitmq.is_some() {
-        None
-    } else {
-        let partitions = bus
-            .partition_count(&config.completions.topic)
-            .await
-            .context("reading the completions topic")?;
-        Some(match config.sender.reply_partition {
-            Some(p) if (p as usize) < partitions => p as i32,
-            Some(p) => anyhow::bail!(
-                "sender.reply_partition {p} does not exist: {} has {partitions} partitions",
-                config.completions.topic
-            ),
-            None => reply_partition_for(instance, partitions),
-        })
-    };
     let reply = ReplyAddress {
         topic: config.completions.topic.as_str().into(),
-        partition,
         instance: instance.into(),
     };
     let completions = bus
@@ -286,9 +246,6 @@ pub async fn start(
         names.extend(j.table.routes().iter().map(|r| &*r.name));
     }
     let sender_metrics = SenderMetrics::new(metrics, &names);
-    if let Some(p) = partition {
-        metrics.set_reply_partition(p);
-    }
     let mut sender = Sender::new(
         Options::from_config(config),
         routes,
@@ -384,37 +341,4 @@ pub async fn pump(
         }
     }
     consumer.close().await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_reply_partition_is_stable_and_in_range() {
-        for instance in ["sender-0", "sender-1", "pod-abc123", "x"] {
-            let p = reply_partition_for(instance, 32);
-            assert!((0..32).contains(&p));
-            assert_eq!(
-                p,
-                reply_partition_for(instance, 32),
-                "the same instance always reads the same partition"
-            );
-        }
-        assert_eq!(reply_partition_for("anything", 1), 0);
-        assert_eq!(
-            reply_partition_for("anything", 0),
-            0,
-            "a bad partition count does not panic"
-        );
-    }
-
-    #[test]
-    fn instances_spread_over_the_partitions() {
-        let mut hits = [0u32; 16];
-        for i in 0..1600 {
-            hits[reply_partition_for(&format!("sender-{i}"), 16) as usize] += 1;
-        }
-        assert!(hits.iter().all(|h| *h > 50), "reasonably even: {hits:?}");
-    }
 }

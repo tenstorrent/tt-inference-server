@@ -36,10 +36,7 @@ pub fn init(cfg: &LoggingConfig) -> LogGuard {
 /// Lets a message through the first time and after that at most once per
 /// `every`, saying how many identical ones it swallowed in between.
 ///
-/// A broker outage makes librdkafka raise the same connection failure about
-/// twenty times a second per client, and a process has several clients: without
-/// this, restarting the brokers means hundreds of identical lines a second for
-/// as long as it lasts. Messages that differ only in digits (a timing, a port,
+/// Collapse repeated connection errors. Messages differing only in digits (a timing, a port,
 /// a counter) count as identical, so "after 0ms" and "after 1ms" do not defeat
 /// it, while a different cause is never hidden behind an earlier one.
 pub struct Throttle {

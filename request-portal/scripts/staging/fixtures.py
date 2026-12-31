@@ -96,6 +96,12 @@ class Media(http.server.BaseHTTPRequestHandler):
                 return self.send(200, b"bad-json")
             if mode == "missing":
                 return self.send(200, {"model_ready": True})
+            if mode == "refuse_after_probe":
+                # The caller has queued a task. Stop listening before returning
+                # a final readiness response to this worker.
+                s.shutdown()
+                s.server_close()
+                self.close_connection = True
             return self.send(
                 503 if mode == "503" else 200,
                 {"model_ready": mode != "cold", "queue_size": s.depth},
@@ -204,14 +210,13 @@ class Run:
     def config(self, dc, endpoints, admin):
         a = self.a
         tls = dict(zip(["ca_file", "cert_file", "key_file"], self.files))
-        kafka = {
-            "brokers": a.brokers,
-            "security": {"protocol": "ssl", "tls": tls},
-            "consumer": {"session_timeout": "10s"},
+        rabbit = {
+            "url_env": "REQUEST_PORTAL_TEST_AMQPS_URL",
+            "exchange": self.prefix,
+            "tls": tls,
         }
         proc = {
             "instance_id": self.prefix + dc,
-            "consumer_group": self.prefix,
             "admin_listen": f"127.0.0.1:{admin}",
             "graceful_shutdown": "5s",
             "max_response_bytes": "16MiB",
@@ -234,9 +239,7 @@ class Run:
         if len(endpoints) > 1:
             upstream["additional_urls"] = endpoints[1:]
         base = {
-            "replication_factor": 3,
             "max_message_bytes": "20MiB",
-            "retention": "1h",
         }
         retry = {
             "max_attempts": getattr(a, "attempts", 2),
@@ -245,11 +248,10 @@ class Run:
         }
         cfg = {
             "version": 1,
-            "kafka": kafka,
+            "rabbitmq": rabbit,
             "topics": {
                 self.topic(k): dict(
                     **base,
-                    partitions=3,
                     upstream="media",
                     concurrency=4,
                     request_timeout="1s" if a.scenario == "slow" else "25s",
@@ -257,7 +259,7 @@ class Run:
                 )
                 for k in self.names[:3]
             },
-            "completions": dict(**base, topic=self.topic("completions"), partitions=4),
+            "completions": dict(**base, topic=self.topic("completions")),
             "upstreams": {"media": upstream},
             "processor": proc,
             "sender": {
@@ -273,8 +275,6 @@ class Run:
         if "jobs" in self.names:
             cfg["jobs"] = {
                 "topic": self.topic("jobs"),
-                "partitions": 1,
-                "replication_factor": 3,
                 "upstream": "media",
                 "heartbeat": "1s",
                 "processor_timeout": "5s",
@@ -304,7 +304,17 @@ class Run:
                     },
                 ],
             }
-        # Reuse the actual generation routes of this checkout, including its regex and aliases.
+        if a.scenario == "replay":
+            payload = self.work / "payloads"
+            payload.mkdir(mode=0o700, exist_ok=True)
+            cfg["dlq_replay"] = {
+                "enabled": True,
+                "initial_backoff": "1s",
+                "admin_listen": f"127.0.0.1:{self.pb}",
+                "idempotent_paths": [GEN],
+                "payload_dir": str(payload),
+            }
+        # Reuse the actual generation routes from this checkout.
         shipped = self.a.config.read_text()
         m = re.search(r"(?ms)^routes:.*?(?=^[a-zA-Z_]+:)", shipped)
         check(m, "Cannot find routes in config/request-portal.yml")
@@ -478,12 +488,12 @@ class Run:
         check(status == b"413", "body limit: expected 413, got " + repr(status))
         by_lane = {k: self.records(k) for k in self.names[:4]}
         for rid, tag, lane in sent:
-            req = [row for row in by_lane[lane] if row[3].get("tt-id") == rid]
+            req = [row for row in by_lane[lane] if row.headers.get("tt-id") == rid]
             check(
-                len(req) == 1 and json.loads(req[0][4]) == {"tag": tag},
+                len(req) == 1 and json.loads(req[0].body) == {"tag": tag},
                 "route/body: " + tag,
             )
-            h = req[0][3]
+            h = req[0].headers
             check(
                 h.get("tt-kind") == "request" and "h-authorization" not in h,
                 "unsafe envelope",
@@ -493,7 +503,9 @@ class Run:
                 "upstream authorization",
             )
             done = [
-                row[3] for row in by_lane["completions"] if row[3].get("tt-id") == rid
+                row.headers
+                for row in by_lane["completions"]
+                if row.headers.get("tt-id") == rid
             ]
             check(
                 any(
@@ -508,7 +520,7 @@ class Run:
         print("PASS routing, headers, replies, 404, 413", flush=True)
 
     def expired(self):
-        # Stop only this run's local processor. The sender stays connected to Redpanda.
+        # Stop only this run's local processor. The sender stays connected to RabbitMQ.
         dc = self.procs["dc1"]
         dc.terminate()
         dc.wait(timeout=15)
@@ -519,10 +531,11 @@ class Run:
         records = self.records("image")
         check(
             any(
-                x[3].get("tt-id") == rid and json.loads(x[4]).get("tag") == "expired"
+                x.headers.get("tt-id") == rid
+                and json.loads(x.body).get("tag") == "expired"
                 for x in records
             ),
-            "expired task not found on Kafka",
+            "expired task not found on RabbitMQ",
         )
         self.start("dc1", self.ca, self.pa)
         self.submit("after-restart")
@@ -541,7 +554,7 @@ class Run:
 
     def jobs(self):
         a, b, c, _d = self.nodes
-        # Deterministic fixtures on each server, independent of Kafka partition assignment.
+        # Each server has a deterministic set of jobs.
         for s in self.nodes:
             s.jobs[s.node] = {"id": s.node, "node": s.node, "status": "completed"}
         _, real = self.submit("async", GEN)
@@ -566,7 +579,7 @@ class Run:
         print("Warm poll HTTP calls A,B,C,D:", delta)
         if self.a.cache and delta != [0, 1, 0, 0]:
             raise AssertionError(
-                "Warm poll rediscovered owner; inspect owner_cache_events_total and Kafka latency"
+                "Warm poll rediscovered owner; inspect owner_cache_events_total and RabbitMQ latency"
             )
         b.jobs["B"]["status"] = "completed"
         merged = expect(request_local(self.api, "/v1/jobs"), 200)
@@ -621,7 +634,7 @@ class Run:
             time.sleep(1)
             rows = self.records("image")
             check(
-                {"blocked1", "blocked2"} <= {json.loads(r[4])["tag"] for r in rows},
+                {"blocked1", "blocked2"} <= {json.loads(r.body)["tag"] for r in rows},
                 "no backlog visible on broker; check sender and broker latency",
             )
 
@@ -629,7 +642,7 @@ class Run:
                 return self.calls("blocked1") + self.calls("blocked2")
 
             check(not admitted() and not x.done() and not y.done(), "busy admitted")
-            self.offsets("image", rows, True)
+            self.check_depth("image", minimum=2)
             b.depth = limit
             wait_for(lambda: len(admitted()) > 0, "admission at threshold", 10)
             time.sleep(0.6)
@@ -671,7 +684,7 @@ class Run:
         print(
             "PASS backlog, inclusive threshold",
             limit,
-            ", failed probes, shared lock, retries, busy poll",
+            ", failed probes, per-server worker, retries, busy poll",
         )
 
     def dlq(self):
@@ -694,28 +707,32 @@ class Run:
                     "last response changed",
                 )
                 wanted[rid] = (code, "http_status")
-        # A connection refusal occurs only on the local mock endpoint.
         node = self.nodes[0]
-        node.shutdown()
-        node.server_close()
-        r = expect(request_local(self.api, IMG, {"tag": "refused"}), 502)
-        wanted[r[1]["x-portal-id"]] = (502, "connect_error")
-        time.sleep(1)
-        requests = {row[3]["tt-id"]: row[:2] for row in self.records("image")}
+        node.mode = "cold"
+        time.sleep(0.5)
+        with cf.ThreadPoolExecutor(1) as pool:
+            refused = pool.submit(self.submit, "refused", want=502)
+            wait_for(
+                lambda: self.depth("image") == 1, "waiting for queued submission", 10
+            )
+            node.mode = "refuse_after_probe"
+            rid, _ = refused.result()
+        wanted[rid] = (502, "connect_error")
+        self.wait_letters(wanted)
+        requests = {row.headers["tt-id"] for row in self.records("image")}
         dead = self.records("dead")
         check(len(dead) == 3, "expected 3 DLQ records, got " + str(len(dead)))
-        for _, _, key, h, value in dead:
+        for key, h, value in dead:
             rid = key.decode()
             check(rid in wanted and not h, "unexpected DLQ key, duplicate or headers")
             status, reason = wanted.pop(rid)
-            p, o = requests[rid]
+            check(rid in requests, "unknown source UUID")
             check(
                 json.loads(value)
                 == {
                     "id": rid,
                     "source_topic": self.topic("image"),
-                    "partition": p,
-                    "offset": o,
+                    "source_kind": "rabbitmq",
                     "reason": reason,
                     "status": status,
                     "attempts": 2,
@@ -723,9 +740,7 @@ class Run:
                 "wrong DLQ metadata or extra payload",
             )
         check(not wanted, "missing DLQ record")
-        print(
-            "PASS HTTP retries, Retry-After, 400, recovery, 502, DLQ metadata and source offsets"
-        )
+        print("PASS HTTP retries, Retry-After, 400, recovery, 502 and DLQ metadata")
 
     def restart(self):
         # Optional gap test. Aim to interrupt between attempt 1 and the 5 s Retry-After.
@@ -744,10 +759,13 @@ class Run:
             rid, _ = f.result()
         time.sleep(1)
         n = len(self.calls("restart"))
-        rows = [json.loads(x[4]) for x in self.records("dead") if x[2] == rid.encode()]
-        self.offsets("image", self.records("image"))
+        rows = [
+            json.loads(x.body) for x in self.records("dead") if x.key == rid.encode()
+        ]
+        self.check_depth("image")
         check(
-            sum(x[3].get("tt-id") == rid for x in self.records("completions")) == 1,
+            sum(x.headers.get("tt-id") == rid for x in self.records("completions"))
+            == 1,
             "terminal completion count",
         )
         print("Across restart:", n, "HTTP attempts;", len(rows), "DLQ records", rows)

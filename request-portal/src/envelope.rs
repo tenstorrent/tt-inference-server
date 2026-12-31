@@ -4,7 +4,7 @@
 //! The envelope: how an HTTP call travels over the bus, and how its result
 //! comes back.
 //!
-//! Kafka carries one envelope per record. The **value is the HTTP body, byte for
+//! RabbitMQ carries one envelope per message. The **value is the HTTP body, byte for
 //! byte**: it is never parsed, re-encoded or base64-wrapped, so a 30 MB image
 //! request costs one copy into the producer's buffer and nothing else, and
 //! `rpk topic consume` shows exactly what the client sent. Everything else is
@@ -20,7 +20,7 @@
 //! | `tt-path`, `tt-query`  | the target, normalized path and raw query          |
 //! | `tt-route`             | the route that chose the topic (diagnostic)        |
 //! | `tt-deadline`          | unix ms after which nobody is waiting              |
-//! | `tt-reply-topic`/`-partition`/`-to` | destination and sender (partition only on Kafka) |
+//! | `tt-reply-topic`/`-to` | reply routing prefix and sender instance |
 //! | `tt-job`, `tt-probe`   | a call about a job: its kind, and the path that says whether a server holds the job |
 //! | `h-<name>`             | an HTTP request header                             |
 //!
@@ -60,7 +60,6 @@ pub mod key {
     pub const ROUTE: &str = "tt-route";
     pub const DEADLINE: &str = "tt-deadline";
     pub const REPLY_TOPIC: &str = "tt-reply-topic";
-    pub const REPLY_PARTITION: &str = "tt-reply-partition";
     pub const REPLY_TO: &str = "tt-reply-to";
     pub const OUTCOME: &str = "tt-outcome";
     pub const STATUS: &str = "tt-status";
@@ -172,11 +171,10 @@ fn push_http_headers(out: &mut Headers, headers: &[(HeaderName, HeaderValue)]) {
     }
 }
 
-/// RabbitMQ routes to the sender instance. Only Kafka uses a partition.
+/// RabbitMQ routes replies to the sender instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyAddress {
     pub topic: Arc<str>,
-    pub partition: Option<i32>,
     pub instance: Arc<str>,
 }
 
@@ -233,9 +231,6 @@ impl RequestEnvelope {
             key::REPLY_TOPIC,
             Bytes::copy_from_slice(self.reply.topic.as_bytes()),
         );
-        if let Some(partition) = self.reply.partition {
-            h.push(key::REPLY_PARTITION, Bytes::from(partition.to_string()));
-        }
         h.push(
             key::REPLY_TO,
             Bytes::copy_from_slice(self.reply.instance.as_bytes()),
@@ -253,7 +248,6 @@ impl RequestEnvelope {
         push_http_headers(&mut h, &self.headers);
         OutRecord {
             topic,
-            partition: None,
             key: id,
             headers: h,
             payload: self.body,
@@ -324,18 +318,8 @@ impl RequestEnvelope {
 
 fn reply_address(d: &Delivery) -> Result<ReplyAddress, EnvelopeError> {
     let h = &d.headers;
-    let partition = if d.partition == crate::bus::rabbit::AMQP_DELIVERY {
-        None
-    } else {
-        let p: i32 = number(h, key::REPLY_PARTITION)?;
-        if p < 0 {
-            return Err(invalid(key::REPLY_PARTITION, "must not be negative"));
-        }
-        Some(p)
-    };
     Ok(ReplyAddress {
         topic: text(h, key::REPLY_TOPIC)?.into(),
-        partition,
         instance: text(h, key::REPLY_TO)?.into(),
     })
 }
@@ -433,7 +417,6 @@ impl Presence {
         h.push(key::PROCESSOR, who.clone());
         OutRecord {
             topic,
-            partition: None,
             key: who,
             headers: h,
             payload: Bytes::new(),
@@ -512,7 +495,6 @@ impl Completion {
         push_http_headers(&mut h, &self.headers);
         OutRecord {
             topic: to.topic.clone(),
-            partition: to.partition,
             key: id,
             headers: h,
             payload: self.body.clone(),
@@ -521,7 +503,7 @@ impl Completion {
     }
 
     /// Which sender instance a completion is for, without decoding the rest.
-    /// Senders sharing a partition use it to skip each other's completions.
+    /// Verify the sender instance before processing the completion.
     pub fn addressee(d: &Delivery) -> Option<&str> {
         d.headers.get_str(key::REPLY_TO)
     }
@@ -582,7 +564,6 @@ mod tests {
     fn reply() -> ReplyAddress {
         ReplyAddress {
             topic: "request-portal.completions".into(),
-            partition: Some(7),
             instance: "sender-a".into(),
         }
     }
@@ -621,8 +602,7 @@ mod tests {
 
     fn delivered(r: OutRecord) -> Delivery {
         Delivery {
-            partition: 3,
-            offset: 42,
+            delivery_tag: 42,
             timestamp_ms: Some(r.timestamp_ms),
             key: Some(r.key),
             headers: r.headers,
@@ -632,18 +612,18 @@ mod tests {
 
     #[test]
     fn rabbit_request_and_completion_need_no_partition() {
-        let mut req = request();
-        req.reply.partition = None;
-        let mut d = delivered(req.clone().into_record("image".into(), 1));
-        assert!(d.headers.get(key::REPLY_PARTITION).is_none());
-        assert!(
-            RequestEnvelope::from_delivery(&d).is_err(),
-            "Kafka needs a partition"
-        );
-        d.partition = crate::bus::rabbit::AMQP_DELIVERY;
+        let req = request();
+        let d = delivered(req.clone().into_record("image".into(), 1));
+        assert!(d.headers.get("tt-reply-partition").is_none());
         assert_eq!(RequestEnvelope::from_delivery(&d).unwrap().reply, req.reply);
         assert_eq!(RequestEnvelope::salvage_reply(&d).unwrap().1, req.reply);
-        assert_eq!(completion().to_record(&req.reply, 2).partition, None);
+        assert!(
+            completion()
+                .to_record(&req.reply, 2)
+                .headers
+                .get("tt-reply-partition")
+                .is_none()
+        );
     }
 
     #[test]
@@ -699,7 +679,6 @@ mod tests {
         assert_eq!(get(key::VERSION), "1");
         assert_eq!(get(key::KIND), "request");
         assert_eq!(get(key::METHOD), "POST");
-        assert_eq!(get(key::REPLY_PARTITION), "7");
         assert_eq!(get("h-content-type"), "application/json");
         let tags: Vec<_> = record
             .headers
@@ -734,7 +713,6 @@ mod tests {
             key::PATH,
             key::DEADLINE,
             key::REPLY_TOPIC,
-            key::REPLY_PARTITION,
             key::REPLY_TO,
         ] {
             assert_eq!(
@@ -781,8 +759,6 @@ mod tests {
             (key::PATH, b"/a b"),
             (key::PATH, b"/a\r\nHost: evil"),
             (key::DEADLINE, b"soon"),
-            (key::REPLY_PARTITION, b"-1"),
-            (key::REPLY_PARTITION, b"x"),
             (key::ID, b"not-a-uuid"),
             ("h-x-tag", b"line\nbreak"),
         ] {
@@ -852,15 +828,10 @@ mod tests {
     }
 
     #[test]
-    fn completion_round_trips_and_is_addressed_to_the_reply_partition() {
+    fn completion_round_trips_and_is_addressed_to_the_sender() {
         let c = completion();
         let record = c.to_record(&reply(), 9);
         assert_eq!(&*record.topic, "request-portal.completions");
-        assert_eq!(
-            record.partition,
-            Some(7),
-            "explicit partition: the sender reads that one"
-        );
         assert_eq!(record.payload, c.body);
 
         let d = delivered(record);
@@ -943,8 +914,7 @@ mod tests {
     #[test]
     fn a_job_call_and_its_verdict_survive_the_bus() {
         let d = |record: OutRecord| Delivery {
-            partition: 0,
-            offset: 0,
+            delivery_tag: 1,
             timestamp_ms: Some(record.timestamp_ms),
             key: Some(record.key),
             headers: record.headers,

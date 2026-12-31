@@ -571,7 +571,7 @@ impl Sender {
                     let key = (route.name.clone(), job.to_string());
                     if is_the_probe {
                         poll_key = Some(key);
-                    } else if self.opts.rabbitmq {
+                    } else {
                         operation_key = Some(key);
                     }
                 }
