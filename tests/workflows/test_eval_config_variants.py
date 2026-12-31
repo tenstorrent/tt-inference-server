@@ -60,6 +60,7 @@ QB2_ONLY_REPOS = {
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": "nemotron35_lightning_qb2",
     "thinkingmachines/Inkling-2-Mini": "inkling2_mini_qb2",
     "mistralai/NemoChonk-Nano-95B-A7B-Preview": "nemochonk_nano_qb2",
+    "meta-models/Muse-Glimmer-1.5-30B": "muse_glimmer15_30b_qb2",
 }
 
 
@@ -300,6 +301,7 @@ def test_qb2_only_repos_have_no_other_profile():
             "terminal_bench_2_1",
             "swe_bench_verified",
         ],
+        "meta-models/Muse-Glimmer-1.5-30B": ["terminal_bench_2_1", "deepswe"],
     }
 
 
