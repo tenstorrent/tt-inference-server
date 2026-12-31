@@ -330,6 +330,7 @@ def _build_agentic_traces_options(
         duration_override=getattr(args, "agentic_traces_duration", None),
         git_ref_override=getattr(args, "agentic_traces_git_ref", None),
         metrics_urls=tuple(getattr(args, "agentic_traces_metrics_url", None) or ()),
+        delta_bodies=getattr(args, "agentic_traces_delta_bodies", False),
         auth_token=_resolve_auth_token(args),
         venv_python=(
             _release_venv_python(args, WorkflowVenvType.AGENTIC_TRACES)

@@ -263,6 +263,7 @@ class AgenticTracesWorkflow(WorkflowExecution):
                     duration_override=opts.duration_override,
                     git_ref_override=opts.git_ref_override,
                     metrics_urls=opts.metrics_urls,
+                    delta_bodies=opts.delta_bodies,
                     auth_token=opts.auth_token,
                     venv_python=venv_python,
                 ),

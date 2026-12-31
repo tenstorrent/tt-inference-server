@@ -608,6 +608,8 @@ def _forward_agentic_traces(cmd, runtime_config) -> None:
         getattr(runtime_config, "agentic_traces_git_ref", None),
     )
     _forward_agentic_traces_metrics_urls(cmd, runtime_config)
+    if getattr(runtime_config, "agentic_traces_delta_bodies", False):
+        cmd.append("--agentic-traces-delta-bodies")
 
 
 def _forward_agentic_traces_metrics_urls(cmd, runtime_config) -> None:
@@ -725,6 +727,8 @@ def _build_agentic_traces_cmd(
         getattr(runtime_config, "agentic_traces_git_ref", None),
     )
     _forward_agentic_traces_metrics_urls(cmd, runtime_config)
+    if getattr(runtime_config, "agentic_traces_delta_bodies", False):
+        cmd.append("--agentic-traces-delta-bodies")
     _forward_jwt(cmd, runtime_config)
     return cmd
 

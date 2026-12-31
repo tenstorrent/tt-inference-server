@@ -76,6 +76,7 @@ def run_agentic_traces(
     duration_override: Optional[int] = None,
     git_ref_override: Optional[str] = None,
     metrics_urls: Sequence[str] = (),
+    delta_bodies: bool = False,
     auth_token: str = "",
     venv_python: Optional[Path] = None,
     server_controller: Optional[ServerController] = None,
@@ -102,6 +103,10 @@ def run_agentic_traces(
         Extra Prometheus ``/metrics`` endpoints holding the prefix-cache
         counters, for a deployment whose load target does not expose them.
         AIPerf scrapes the load target's own ``/metrics`` either way.
+    delta_bodies:
+        Send request bodies as gzip deltas through a local proxy
+        (:mod:`llm_module.agentic_traces.delta_bodies`); the server must run
+        the gate.
     auth_token:
         Bearer token sent to the inference server. Empty disables auth.
     venv_python:
@@ -185,6 +190,7 @@ def run_agentic_traces(
         model_repo=model_repo,
         model_id=model_id,
         output_dir=output_root,
+        delta_bodies=delta_bodies,
         # Chart links are relative to where the markdown report lands.
         report_dir=Path(ctx.output_path).parent,
     )
