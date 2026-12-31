@@ -358,6 +358,16 @@ class HarborEvalConfig:
     # tasks: llm_module/agentic/agent_no_network.py). Needs dataset_ref, exact
     # task_names and allow_agent_endpoint.
     agent_no_network: bool = False
+    # Remove an answer a task image ships in its git repository (the planted
+    # problem is an uncommitted edit, HEAD and history hold the fix, e.g.
+    # Terminal-Bench 2.1 fix-code-vulnerability): run a local copy of the
+    # pinned tasks in which each task of GIT_ANSWER_TASKS replaces its
+    # repository with a one-commit history of the shipped tree before the agent
+    # starts and runs its agent phase offline, since the fix is also upstream
+    # (llm_module/agentic/task_git_reset.py). Needs dataset_ref, exact task_names,
+    # allow_agent_endpoint and the docker environment (refused on others before
+    # any trial).
+    task_git_reset: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base
     # image every trial's environment build starts FROM: concurrent trials
