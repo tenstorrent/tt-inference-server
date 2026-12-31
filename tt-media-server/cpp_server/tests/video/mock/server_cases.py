@@ -34,6 +34,7 @@ import os
 import sys
 import time
 import urllib.parse
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import contract_cases as cc  # noqa: E402
@@ -1771,7 +1772,17 @@ def wan_generations_body():
     }
 
 
-def check_s3_publish(base, token, store_url):
+def hide_mock_clip(directory, expected):
+    """Only touch the single mock output produced in this isolated phase."""
+    clips = list(directory.glob("mock-*.mp4"))
+    if len(clips) != 1 or not expected or clips[0].read_bytes() != expected:
+        note(False, "identify the mock output", f"found {len(clips)} clips")
+        return False
+    clips[0].rename(clips[0].with_suffix(".hidden"))
+    return True
+
+
+def check_s3_publish(base, token, store_url, directory):
     """OUTPUT_STORE=s3: the output URL is a presigned GET of the stored mp4."""
     status, job = expect(
         base,
@@ -1820,8 +1831,22 @@ def check_s3_publish(base, token, store_url):
         f"status={code} listed={len(mine)}",
     )
 
+    if directory and hide_mock_clip(directory, local):
+        path = f"/v1/jobs/{jid}"
+        code, _, after = raw(base, "GET", path, token=token)
+        url = (after.get("outputs") or [{}])[0].get("url", "")
+        note(
+            code == 200
+            and after.get("status") == "completed"
+            and url.startswith(f"{store_url}/")
+            and fetch_presigned(url) == (200, local)
+            and fetch_bytes(base, path + "/content/0", token)[0] == 404,
+            "s3: polling still returns a readable S3 URL after local loss",
+            f"poll status={code}",
+        )
 
-def check_s3_upload_fails(base, token):
+
+def check_s3_upload_fails(base, token, directory):
     """OUTPUT_STORE=s3 with a missing bucket: the job completes and serves the
     local copy."""
     status, job = expect(
@@ -1853,6 +1878,30 @@ def check_s3_upload_fails(base, token):
         "s3-fail: the content route serves the local copy",
         f"status={status} bytes={len(data)}",
     )
+
+    if directory and hide_mock_clip(directory, data):
+        path = f"/v1/jobs/{jid}"
+        code, _, listed = raw(base, "GET", "/v1/jobs", token=token)
+        poll, _, failed = raw(base, "GET", path, token=token)
+        note(
+            code == poll == 200
+            and isinstance(listed, list)
+            and failed in listed
+            and failed.get("status") == "failed"
+            and failed.get("error", {}).get("code") == "output_lost"
+            and failed.get("expires_at") == done["expires_at"]
+            and "outputs" not in failed
+            and fetch_bytes(base, path + "/content/0", token)[0] == 409,
+            "s3-fail: list and poll report a lost fallback without an output URL",
+            f"list={code} poll={poll} status={failed.get('status')}",
+        )
+        deleted, _, _ = raw(base, "DELETE", path, token=token)
+        after, _, _ = raw(base, "GET", path, token=token)
+        note(
+            deleted == 200 and after == 404,
+            "s3-fail: a lost job can still be deleted",
+            f"delete={deleted} poll={after}",
+        )
 
 
 def check_h3_generations(base, token):
@@ -2248,6 +2297,11 @@ def main():
         ],
     )
     parser.add_argument(
+        "--mock-output-dir",
+        type=Path,
+        help="isolated mock runner directory for local loss checks (s3, s3-fail)",
+    )
+    parser.add_argument(
         "--store-url",
         default="",
         help="S3_ENDPOINT_URL/S3_BUCKET of the server (phase s3)",
@@ -2301,9 +2355,9 @@ def main():
         elif args.phase == "ltx":
             check_ltx_generations(base, token)
         elif args.phase == "s3":
-            check_s3_publish(base, token, args.store_url)
+            check_s3_publish(base, token, args.store_url, args.mock_output_dir)
         elif args.phase == "s3-fail":
-            check_s3_upload_fails(base, token)
+            check_s3_upload_fails(base, token, args.mock_output_dir)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 
