@@ -58,6 +58,7 @@ processor:
   dead_letter_topic: request-portal.dead-letter
   retry_journal_dir: /var/lib/request-portal/journal
 dlq_replay:
+  # Opt in only after all eligible servers durably deduplicate x-portal-id.
   enabled: false
   idempotent_paths: []
   # Before enrolling any path, provision separate private encrypted storage.

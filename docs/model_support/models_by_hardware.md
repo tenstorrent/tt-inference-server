@@ -75,6 +75,7 @@ This page lists all supported models organized by hardware type.
 | Status | Type | Model |
 |--------|------|-------|
 | 🟢 Complete | Image | [FLUX.1-dev](image/FLUX.1-dev_p300.md) |
+| 🟢 Complete | LLM | [gemma-4-12B-it](llm/gemma-4-12B-it_p300.md) |
 | 🟡 Functional | LLM | [Llama-3.1-8B](llm/Llama-3.1-8B_p300.md) |
 
 ## [BH QuietBox 2](https://tenstorrent.com/hardware/tt-quietbox)
@@ -88,11 +89,13 @@ This page lists all supported models organized by hardware type.
 | 🟢 Complete | LLM | [gemma-4-31B-it](llm/gemma-4-31B-it_p300x2.md) |
 | 🟢 Complete | LLM | [K2-Horizon-7B](llm/K2-Horizon-7B_p300x2.md) |
 | 🟢 Complete | LLM | [Muse-Glimmer-30B](llm/Muse-Glimmer-30B_p300x2.md) |
+| 🟢 Complete | LLM | [NemoChonk-Nano-95B-A7B-Preview](llm/NemoChonk-Nano-95B-A7B-Preview_p300x2.md) |
 | 🟢 Complete | LLM | [Qwen3.8-27B](llm/Qwen3.8-27B_p300x2.md) |
 | 🟢 Complete | Video | [Wan2.2-T2V-A14B-Diffusers](video/Wan2.2-T2V-A14B-Diffusers_p300x2.md) |
 | 🟡 Functional | Image | [Z-Image-Turbo](image/Z-Image-Turbo_p300x2.md) |
 | 🟡 Functional | LLM | [gemma-4-26B-A4B-it](llm/gemma-4-26B-A4B-it_p300x2.md) |
 | 🟡 Functional | LLM | [granite-4.2-30b](llm/granite-4.2-30b_p300x2.md) |
+| 🟡 Functional | LLM | [Inkling-2-Mini](llm/Inkling-2-Mini_p300x2.md) |
 | 🟡 Functional | LLM | [K2-Horizon-MoVA-36B-A4B](llm/K2-Horizon-MoVA-36B-A4B_p300x2.md) |
 | 🟡 Functional | LLM | [Llama-3.1-8B](llm/Llama-3.1-8B_p300x2.md) |
 | 🟡 Functional | LLM | [Llama-3.1-8B-Instruct](llm/Llama-3.1-8B-Instruct_p300x2.md) |
@@ -118,6 +121,7 @@ This page lists all supported models organized by hardware type.
 |--------|------|-------|
 | 🟢 Complete | Audio | [whisper-large-v3](audio/whisper-large-v3_p150.md) |
 | 🟢 Complete | CNN | [yolox_nano](cnn/yolox_nano_p150.md) |
+| 🟢 Complete | LLM | [gemma-4-12B-it](llm/gemma-4-12B-it_p150.md) |
 | 🛠️ Experimental | LLM | [Llama-3.1-8B](llm/Llama-3.1-8B_p150.md) |
 | 🛠️ Experimental | Training | [Llama-3.1-8B-Instruct](training/Llama-3.1-8B-Instruct_p150.md) |
 | 🛠️ Experimental | TTS | [speecht5_tts](tts/speecht5_tts_p150.md) |

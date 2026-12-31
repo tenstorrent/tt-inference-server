@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 # The request portal below the policy engine: image and video generation calls
-# are queued on Redpanda/Kafka by the portal's sender (which looks like an
+# are queued on RabbitMQ by the portal's sender (which looks like an
 # inference server) and run by its processors on the media server. Calls about
 # a job that already exists (polling it, downloading it, cancelling it) go to
 # the sender too: it asks the processor next to each media server, and the one

@@ -27,12 +27,7 @@ const SINK: &str = "dlq-replay";
 pub struct Letter {
     pub id: Uuid,
     source_topic: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    partition: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    offset: Option<i64>,
+    source_kind: String,
     reason: String,
     status: u16,
     attempts: u32,
@@ -41,18 +36,9 @@ pub struct Letter {
 impl Letter {
     pub fn parse(d: &Delivery, config: &Config) -> Option<Self> {
         let l: Self = serde_json::from_slice(&d.payload).ok()?;
-        let t = config.topics.get(&l.source_topic)?;
+        config.topics.get(&l.source_topic)?;
         (d.key.as_deref() == Some(l.id.to_string().as_bytes())
-            && match (
-                config.rabbitmq.is_some(),
-                l.source_kind.as_deref(),
-                l.partition,
-                l.offset,
-            ) {
-                (true, Some("rabbitmq"), None, None) => true,
-                (false, None, Some(p), Some(o)) => p >= 0 && (p as u32) < t.partitions && o >= 0,
-                _ => false,
-            }
+            && l.source_kind == "rabbitmq"
             && matches!(
                 l.reason.as_str(),
                 "connect_error" | "http_status" | "processor_panic" | "attempt_outcome_unknown"
@@ -74,8 +60,7 @@ impl Letter {
             payload: data.into(),
             headers: Default::default(),
             timestamp_ms: None,
-            partition: rabbit::AMQP_DELIVERY,
-            offset: 0,
+            delivery_tag: 0,
         };
         Self::parse(&d, config).context("invalid dead-letter index")
     }
@@ -142,7 +127,7 @@ pub(super) fn allowed(env: &RequestEnvelope, cfg: &ReplayConfig) -> bool {
 }
 
 pub(crate) fn validate_storage(config: &Config) -> Result<()> {
-    if config.rabbitmq.is_some() && !config.dlq_replay.idempotent_paths.is_empty() {
+    if !config.dlq_replay.idempotent_paths.is_empty() {
         let dir = config
             .dlq_replay
             .payload_dir
@@ -199,28 +184,26 @@ pub(super) async fn terminal(
         deadline_ms: env.deadline_ms,
         cycle: 0,
     });
-    let digest = if letter.source_kind.as_deref() == Some("rabbitmq")
-        && chain.cycle < cfg.max_replays
-        && chain.valid(cfg)
-    {
-        let (Some(dir), Some(j)) = (&cfg.payload_dir, journal) else {
-            return State::Done;
+    let digest =
+        if letter.source_kind == "rabbitmq" && chain.cycle < cfg.max_replays && chain.valid(cfg) {
+            let (Some(dir), Some(j)) = (&cfg.payload_dir, journal) else {
+                return State::Done;
+            };
+            if env.id != letter.id || d.key.as_deref() != Some(env.id.to_string().as_bytes()) {
+                return State::Done;
+            }
+            // Rebuild from validated fields to discard unknown wire headers.
+            let mut source = env.into_record(letter.source_topic.as_str().into(), created_ms);
+            if let Some(parent) = d.headers.get(PARENT) {
+                source.headers.push(PARENT, parent.clone());
+            }
+            let data = rabbit::encode(&source.key, &source.headers, created_ms, &source.payload);
+            let hash = Sha256::digest(&data).into();
+            j.write(dir.clone(), ".request", data).await;
+            Some(hash)
+        } else {
+            None
         };
-        if env.id != letter.id || d.key.as_deref() != Some(env.id.to_string().as_bytes()) {
-            return State::Done;
-        }
-        // Rebuild from validated fields to discard unknown wire headers.
-        let mut source = env.into_record(letter.source_topic.as_str().into(), created_ms);
-        if let Some(parent) = d.headers.get(PARENT) {
-            source.headers.push(PARENT, parent.clone());
-        }
-        let data = rabbit::encode(&source.key, &source.headers, created_ms, &source.payload);
-        let hash = Sha256::digest(&data).into();
-        j.write(dir.clone(), ".request", data).await;
-        Some(hash)
-    } else {
-        None
-    };
     State::Failed(Failure {
         letter,
         chain,
@@ -415,44 +398,27 @@ impl Replay {
         if !f.chain.valid(&self.config.dlq_replay) {
             return Ok(Decision::Expired);
         }
-        let d = match (
-            self.config.rabbitmq.is_some(),
-            letter.source_kind.as_deref(),
-            letter.partition,
-            letter.offset,
-        ) {
-            (true, Some("rabbitmq"), None, None) => {
-                let dir = self
-                    .config
-                    .dlq_replay
-                    .payload_dir
-                    .as_deref()
-                    .context("missing payload_dir")?;
-                let data = match tokio::fs::read(dir.join(format!("{}.request", letter.id))).await {
-                    Ok(data) => data,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return Ok(Decision::SourceMissing);
-                    }
-                    Err(e) => return Err(e.into()),
-                };
-                if f.digest != Some(Sha256::digest(&data).into()) {
-                    return Ok(Decision::SourceMismatch);
-                }
-                let Some(d) = rabbit::decode(data, 0) else {
-                    return Ok(Decision::SourceMismatch);
-                };
-                d
-            }
-            (false, None, Some(p), Some(o)) => {
-                let Some(d) = self.bus.read_at(&letter.source_topic, p, o).await? else {
+        let d = {
+            let dir = self
+                .config
+                .dlq_replay
+                .payload_dir
+                .as_deref()
+                .context("missing payload_dir")?;
+            let data = match tokio::fs::read(dir.join(format!("{}.request", letter.id))).await {
+                Ok(data) => data,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     return Ok(Decision::SourceMissing);
-                };
-                if d.partition != p || d.offset != o {
-                    return Ok(Decision::SourceMismatch);
                 }
-                d
+                Err(e) => return Err(e.into()),
+            };
+            if f.digest != Some(Sha256::digest(&data).into()) {
+                return Ok(Decision::SourceMismatch);
             }
-            _ => return Ok(Decision::SourceMismatch),
+            let Some(d) = rabbit::decode(data, 0) else {
+                return Ok(Decision::SourceMismatch);
+            };
+            d
         };
         let Ok(mut env) = RequestEnvelope::from_delivery(&d) else {
             return Ok(Decision::SourceMismatch);
@@ -504,7 +470,6 @@ impl Replay {
         env.id = next;
         env.reply = ReplyAddress {
             topic: "dlq-replay.unused".into(),
-            partition: self.config.rabbitmq.is_none().then_some(0),
             instance: SINK.into(),
         };
         let mut record = env.into_record(letter.source_topic.as_str().into(), now_ms());
@@ -562,7 +527,7 @@ impl Replay {
     }
 
     async fn process(&self, l: &Letter, slots: &tokio::sync::Semaphore) -> Result<Decision> {
-        // Sleep outside the HTTP/Kafka work limit. The failure timestamp is
+        // Sleep outside the publish concurrency limit. The failure timestamp is
         // durable so a restart never starts a fresh backoff window.
         let f = match self.check(l, true).await? {
             Ok(f) => f,
@@ -609,22 +574,7 @@ impl Replay {
         ensure!(cfg.enabled, "automatic replay is disabled");
         ensure!(self.dir()?.is_dir(), "missing journal directory");
         let topic = self.topic()?;
-        let group = format!(
-            "{}.dlq-replay.{topic}",
-            self.config.processor.consumer_group
-        );
-        let consumer = self
-            .bus
-            .tasks(
-                topic,
-                &group,
-                if self.bus.retained_log() {
-                    cfg.concurrency
-                } else {
-                    1024
-                },
-            )
-            .await?;
+        let consumer = self.bus.tasks(topic, 1024).await?;
         let slots = Arc::new(tokio::sync::Semaphore::new(cfg.concurrency));
         let mut tasks = JoinSet::new();
         let shutdown = crate::lifecycle::wait_stop(stop);
@@ -645,16 +595,16 @@ impl Replay {
                             continue;
                         }
                     };
-                    let (p, o) = (d.partition, d.offset);
+                    let tag = d.delivery_tag;
                     let Some(l) = Letter::parse(&d, &self.config) else {
                         self.metrics.skipped.inc();
-                        consumer.ack(p, o).await;
+                        consumer.ack(tag).await;
                         continue;
                     };
                     let (service, limit, receiver) = (self.clone(), slots.clone(), consumer.clone());
                     tasks.spawn(async move {
                         service.work(&l, &limit).await;
-                        receiver.ack(p, o).await;
+                        receiver.ack(tag).await;
                     });
                 }
             }

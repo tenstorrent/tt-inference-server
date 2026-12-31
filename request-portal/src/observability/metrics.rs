@@ -109,21 +109,6 @@ impl Metrics {
         }
     }
 
-    pub(crate) fn set_reply_partition(&self, partition: i32) {
-        let f = self
-            .sender
-            .get_or_init(|| SenderFamilies::register(&self.registry));
-        f.reply_partition
-            .get_or_init(|| {
-                gauge(
-                    &self.registry,
-                    "portal_sender_reply_partition",
-                    "The Kafka partition this sender reads.",
-                )
-            })
-            .set(i64::from(partition));
-    }
-
     pub fn render(&self) -> String {
         let mut buf = Vec::new();
         TextEncoder::new()
@@ -222,7 +207,7 @@ pub enum CompletionResult {
     Matched,
     /// Nobody is waiting: the caller gave up, or it is a duplicate.
     Unknown,
-    /// Addressed to another sender instance sharing the partition.
+    /// Addressed to another sender instance.
     Foreign,
     /// Not a valid completion.
     Invalid,
@@ -285,7 +270,6 @@ struct SenderFamilies {
     completion_lag: Histogram,
     rejections: IntCounterVec,
     completions: IntCounterVec,
-    reply_partition: OnceLock<IntGauge>,
     processors: IntGauge,
     job_calls: IntCounterVec,
 }
@@ -355,7 +339,6 @@ impl SenderFamilies {
                 "Records read from the completions topic, by what became of them.",
                 &["result"],
             ),
-            reply_partition: OnceLock::new(),
             cache_events: counter_vec(
                 r,
                 "portal_sender_owner_cache_events_total",

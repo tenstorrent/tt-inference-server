@@ -10,6 +10,7 @@ import logging
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -17,7 +18,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 # Add the script's directory to the Python path for zero-setup.
 project_root = Path(__file__).resolve().parent.parent
@@ -64,6 +65,19 @@ def _dir_bytes(path: Path) -> int:
 #     --host-hf-cache fetches each into its own repo entry of the cache, mounts that file
 #     into the container and sets env_var, the variable the server reads the file's path
 #     from, to the mounted path. env_var is optional, and needed for --host-hf-cache.
+#   checkpoint_layout: "mistral" for a Mistral-native checkpoint (params.json, tekken.json,
+#     consolidated*.safetensors and consolidated.safetensors.index.json, no config.json).
+#     The weights check then requires params.json, tekken.json and every shard the index
+#     names, pinned or not. Unset: the Hugging Face layouts below, unchanged.
+MISTRAL_LAYOUT = "mistral"
+MISTRAL_INDEX = "consolidated.safetensors.index.json"
+MISTRAL_SIDE_FILES = {"params.json", "tekken.json"}
+
+
+def _is_mistral_layout(model_spec: ModelSpec) -> bool:
+    return model_spec.metadata.get("checkpoint_layout") == MISTRAL_LAYOUT
+
+
 def _hf_download_exclude_args(model_spec: ModelSpec) -> list:
     args = []
     for pattern in [
@@ -362,6 +376,43 @@ def http_request(
         raise Exception from e
 
 
+# What a later launch on the same --host-volume reuses: the downloaded weights
+# (weights/), the device caches the server builds (tt_metal_cache/, e.g. weight
+# images) and a server-side HF download (huggingface/). Not logs/ or anything else.
+REUSABLE_VOLUME_DIRS = ("weights", "tt_metal_cache", "huggingface")
+
+
+def _bytes_on_disk_of(roots: Iterable[Optional[Path]], check_path: str) -> int:
+    """Bytes the reusable files under *roots* take on the filesystem of
+    *check_path*: regular files only (symlinks not followed), allocated blocks,
+    each hard link once. Partial downloads (``*.incomplete``) are not counted.
+    Missing roots count 0."""
+    try:
+        device = os.stat(check_path).st_dev
+    except OSError:
+        return 0
+    seen = set()
+    total = 0
+    for root in roots:
+        if root is None or not Path(root).is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                if name.endswith(".incomplete"):
+                    continue
+                try:
+                    st = os.lstat(os.path.join(dirpath, name))
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_dev != device:
+                    continue
+                if (st.st_dev, st.st_ino) in seen:
+                    continue
+                seen.add((st.st_dev, st.st_ino))
+                total += st.st_blocks * 512
+    return total
+
+
 class HostSetupManager:
     def __init__(
         self,
@@ -404,11 +455,23 @@ class HostSetupManager:
             )
             return False
 
+        mistral_layout = _is_mistral_layout(self.model_spec)
         index_name = self.model_spec.metadata.get(
-            "checkpoint_index", "model.safetensors.index.json"
+            "checkpoint_index",
+            MISTRAL_INDEX if mistral_layout else "model.safetensors.index.json",
         )
-        require_index = bool(self.model_spec.metadata.get("checkpoint_index"))
-        if get_pinned_revision(self.model_spec) and (
+        # checkpoint_tokenizer_file: where a checkpoint keeps its tokenizers-format tokenizer when it is not
+        # tokenizer.json at the top level (e.g. a tiktoken tokenizer with a tokenizer-compat/ copy).
+        tokenizer_file = self.model_spec.metadata.get(
+            "checkpoint_tokenizer_file", "tokenizer.json"
+        )
+        require_index = mistral_layout or bool(
+            self.model_spec.metadata.get("checkpoint_index")
+        )
+        side_files = (
+            MISTRAL_SIDE_FILES if mistral_layout else {"config.json", tokenizer_file}
+        )
+        if (mistral_layout or get_pinned_revision(self.model_spec)) and (
             require_index or (host_weights_dir / index_name).exists()
         ):
             # A matching glob accepts a partial download or a broken symlink.
@@ -418,7 +481,7 @@ class HostSetupManager:
                 shards = set(index["weight_map"].values())
                 if not shards:
                     raise ValueError("checkpoint index has no weight shards")
-                for filename in shards | {"config.json", "tokenizer.json"}:
+                for filename in shards | side_files:
                     path = host_weights_dir / filename
                     with path.open("rb") as handle:
                         if not handle.read(1):
@@ -447,7 +510,7 @@ class HostSetupManager:
             {
                 "format_name": "hf",
                 "weights_format": "model*.safetensors",
-                "tokenizer_format": "tokenizer.json",
+                "tokenizer_format": tokenizer_file,
                 "params_format": "config.json",
             },
             {
@@ -455,7 +518,7 @@ class HostSetupManager:
                 # (K2-Horizon-7B: pytorch_model-00001-of-00036.safetensors).
                 "format_name": "hf",
                 "weights_format": "pytorch_model*.safetensors",
-                "tokenizer_format": "tokenizer.json",
+                "tokenizer_format": tokenizer_file,
                 "params_format": "config.json",
             },
             {
@@ -472,6 +535,15 @@ class HostSetupManager:
                 "tokenizer_optional": True,
             },
         ]
+        if mistral_layout:
+            model_formats = [
+                {
+                    "format_name": "mistral",
+                    "weights_format": "consolidated*.safetensors",
+                    "tokenizer_format": "tekken.json",
+                    "params_format": "params.json",
+                }
+            ]
 
         # Check each format
         for fmt in model_formats:
@@ -527,6 +599,13 @@ class HostSetupManager:
                 and self.setup_config.host_model_weights_snapshot_dir
                 and get_pinned_revision(self.model_spec)
             ):
+                if _is_mistral_layout(self.model_spec):
+                    # The snapshot of a pinned revision only links files whose
+                    # download finished; the weights check requires every shard of
+                    # the index, so a complete one restarts without a new setup.
+                    return self.check_model_weights_dir(
+                        self.setup_config.host_model_weights_snapshot_dir
+                    )
                 # Always let HF verify/resume the immutable snapshot; a single
                 # downloaded shard must not hide a partial earlier download.
                 return False
@@ -567,7 +646,28 @@ class HostSetupManager:
         else:
             raise ValueError("⛔ Invalid model source.")
 
+    def _model_dirs_on_disk(self) -> Tuple[Path, List[Path]]:
+        """Where this model's reusable files on the checked disk are: (the dir
+        named in the log, the dirs counted). With --host-hf-cache its repo dir;
+        with --host-volume the reusable dirs of its own volume dir (weights,
+        tt_metal_cache, huggingface), not its logs."""
+        if self.setup_config.host_hf_cache:
+            repo = self.model_spec.hf_weights_repo or self.model_spec.hf_model_repo
+            repo_dir = (
+                Path(self.setup_config.host_hf_cache)
+                / "hub"
+                / f"models--{repo.replace('/', '--')}"
+            )
+            return repo_dir, [repo_dir]
+        root = Path(self.setup_config.host_model_volume_root)
+        return root, [root / name for name in REUSABLE_VOLUME_DIRS]
+
     def check_disk_space(self) -> bool:
+        """``min_disk_gb`` is what the model needs on disk in all, so the space
+        its reusable files already take there (a restart on the same
+        --host-volume or HF cache: weights and caches, not logs or partial
+        downloads) is counted toward it; an incomplete download or cache build
+        still needs free space for the rest."""
         if self.setup_config.model_source != ModelSource.HUGGINGFACE.value:
             return True
         if self.setup_config.host_weights_dir:
@@ -580,13 +680,22 @@ class HostSetupManager:
             return True
         total, used, free = shutil.disk_usage(check_path)
         free_gb = free // (1024**3)
-        if free_gb >= self.model_spec.min_disk_gb:
+        required_gb = self.model_spec.min_disk_gb
+        model_dir, reusable_dirs = self._model_dirs_on_disk()
+        present_gb = _bytes_on_disk_of(reusable_dirs, check_path) // (1024**3)
+        needed_gb = max(required_gb - present_gb, 0)
+        present = (
+            f", {present_gb}GB of it already in {model_dir}, {needed_gb}GB more needed"
+            if present_gb
+            else ""
+        )
+        if free_gb >= needed_gb:
             logger.info(
-                f"✅ Sufficient disk space: {free_gb}GB (Required: {self.model_spec.min_disk_gb}GB)"
+                f"✅ Sufficient disk space: {free_gb}GB (Required: {required_gb}GB{present})"
             )
             return True
         logger.error(
-            f"❌ Insufficient disk space: {free_gb}GB (Required: {self.model_spec.min_disk_gb}GB)"
+            f"❌ Insufficient disk space: {free_gb}GB (Required: {required_gb}GB{present})"
         )
         return False
 

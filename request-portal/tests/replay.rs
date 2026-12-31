@@ -16,20 +16,30 @@ const PATH: &str = "/v1/generations/demo/model";
 const PROMPT: &str = r#"{"prompt":"private-content","async":true}"#;
 
 async fn fixture(dir: &tempfile::TempDir, recover: bool) -> Harness {
-    setup(dir, recover, None, Arc::default()).await
+    let payload = dir.path().join("payloads");
+    std::fs::DirBuilder::new().create(&payload).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&payload, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    setup(dir, recover, &payload, None).await
 }
 
 async fn setup(
     dir: &tempfile::TempDir,
     recover: bool,
-    payload: Option<&tempfile::TempDir>,
-    depth: Arc<AtomicUsize>,
+    payload: &std::path::Path,
+    depth: Option<Arc<AtomicUsize>>,
 ) -> Harness {
+    let journal = dir.path().join("journal");
+    std::fs::create_dir(&journal).unwrap();
     let count = AtomicUsize::new(0);
-    let mock = MockInference::start(move |req| {
+    let probes = depth.is_some();
+    let script = move |req: &common::Seen| {
         if req.target == "/tt-liveness" {
             return Answer::ok(
-                serde_json::json!({"model_ready":true,"queue_size":depth.load(Ordering::SeqCst)})
+                serde_json::json!({"model_ready":true,"queue_size":depth.as_ref().unwrap().load(Ordering::SeqCst)})
                     .to_string(),
             );
         }
@@ -41,25 +51,24 @@ async fn setup(
         } else {
             Answer::status(202, r#"{"id":"job-1","prompt":"secret-reply"}"#)
         }
-    })
-    .await;
+    };
+    let mock = if probes {
+        MockInference::with_probes(script).await
+    } else {
+        MockInference::start(script).await
+    };
     let settings = format!(
         "{{admin_listen: null, dead_letter_topic: failures, retry_journal_dir: '{}'}}
 dlq_replay:
   idempotent_paths: [{PATH}]
   initial_backoff: 20ms
   max_replays: 1",
-        dir.path().display()
+        journal.display()
     );
-    let settings = if let Some(p) = payload {
-        format!("{settings}\n  payload_dir: '{}'", p.path().display())
-    } else {
-        settings
-    };
+    let settings = format!("{settings}\n  payload_dir: '{}'", payload.display());
     Harness::builder()
-        .rabbit(payload.is_some())
         .processor(&settings)
-        .topics("{ image: { partitions: 4, upstream: mock, retry: { max_attempts: 1 } } }")
+        .topics("{ image: { upstream: mock, retry: { max_attempts: 1 } } }")
         .mock(mock)
         .start()
         .await
@@ -129,7 +138,7 @@ async fn manual_dry_run_concurrent_publish_and_private_result() {
     let url = format!("/v1/jobs/{}", chain[1]["job_id"].as_str().unwrap());
     let result = common::send(&h.mock.url(), "GET", &url, &[], "").await;
     assert_eq!(result.json()["status"], "completed");
-    for entry in std::fs::read_dir(dir.path()).unwrap() {
+    for entry in std::fs::read_dir(dir.path().join("journal")).unwrap() {
         let data = std::fs::read_to_string(entry.unwrap().path()).unwrap();
         assert!(!data.contains("private-content") && !data.contains("secret-reply"));
     }
@@ -145,7 +154,6 @@ async fn automatic_recovery_deduplicates_and_exports_publication_metrics() {
         .producer()
         .send(OutRecord {
             topic: "failures".into(),
-            partition: Some(0),
             key: d.key.unwrap(),
             headers: d.headers,
             payload: d.payload,
@@ -209,7 +217,7 @@ async fn restart_reuses_reservation_before_and_after_broker_ack() {
     let a = service(&h, false);
     h.bus.fail_next_sends(1, SendError::QueueFull);
     assert!(a.replay(&l, false).await.is_err());
-    let path = dir.path().join(l.id.to_string());
+    let path = dir.path().join("journal").join(l.id.to_string());
     let pending = std::fs::read(&path).unwrap();
     let child = a.inspect(l.id).await.unwrap()[0]["next"]
         .as_str()
@@ -255,7 +263,7 @@ async fn worker_withholds_ack_on_send_failure_and_drains_during_shutdown() {
         .unwrap()
         .unwrap();
     assert_eq!(a.metrics.success.get(), 1);
-    assert!(h.bus.acked().iter().any(|(t, _, _)| t == "failures"));
+    assert!(h.bus.acked().iter().any(|(t, _)| t == "failures"));
 }
 
 #[tokio::test]
@@ -263,7 +271,7 @@ async fn pending_record_does_not_block_an_unrelated_replay() {
     let dir = tempfile::tempdir().unwrap();
     let h = fixture(&dir, false).await;
     let l = fail(&h).await;
-    let file = dir.path().join(l.id.to_string());
+    let file = dir.path().join("journal").join(l.id.to_string());
     let snapshot = std::fs::read(&file).unwrap();
     // Model the moment between a broker receipt and the processor's final save.
     let pending = serde_json::json!({"Pending":{
@@ -308,8 +316,8 @@ async fn successful_journal_record_rejects_forged_failure() {
     let id = RequestEnvelope::from_delivery(source).unwrap().id;
     let mut dead = h.bus.sent("failures").remove(0);
     dead.key = source.key.clone();
-    dead.payload = serde_json::json!({"id":id,"source_topic":"image","partition":source.partition,
-        "offset":source.offset,"reason":"http_status","status":503,"attempts":1})
+    dead.payload = serde_json::json!({"id":id,"source_topic":"image","source_kind":"rabbitmq",
+        "reason":"http_status","status":503,"attempts":1})
     .to_string()
     .into();
     let l = Letter::parse(&dead, &h.config).unwrap();
@@ -332,9 +340,11 @@ async fn rabbitmq_recovery_without_offsets() {
                 .unwrap();
         }
         let depth = Arc::new(AtomicUsize::new(0));
-        let h = setup(&dir, true, Some(&payload), depth.clone()).await;
+        let h = setup(&dir, true, payload.path(), Some(depth.clone())).await;
         let l = fail(&h).await;
-        let meta = std::fs::read_to_string(dir.path().join(format!("{}.letter", l.id))).unwrap();
+        let meta =
+            std::fs::read_to_string(dir.path().join("journal").join(format!("{}.letter", l.id)))
+                .unwrap();
         assert!(meta.contains("rabbitmq"));
         for sensitive in ["offset", "partition", "private-content", "authorization"] {
             assert!(!meta.contains(sensitive));
@@ -420,7 +430,7 @@ async fn staging_rabbitmq_recovery() -> anyhow::Result<()> {
     let busy = depth.clone();
     let count = Arc::new(AtomicUsize::new(0));
     let submits = count.clone();
-    let mock = MockInference::start(move |req| {
+    let mock = MockInference::with_probes(move |req| {
         if req.target == "/tt-liveness" {
             return Answer::ok(
                 serde_json::json!({"model_ready":true,"queue_size":busy.load(Ordering::SeqCst)})
@@ -477,7 +487,6 @@ dlq_replay:
     bus.topology(true).await?;
     let reply = ReplyAddress {
         topic: cfg.completions.topic.as_str().into(),
-        partition: None,
         instance: "synthetic".into(),
     };
     let replies = bus.completions(&reply).await?;
@@ -531,7 +540,7 @@ dlq_replay:
     })
     .await?;
     assert_eq!(count.load(Ordering::SeqCst), 0);
-    let other = bus.tasks(&format!("{prefix}.tasks"), "other", 1).await?;
+    let other = bus.tasks(&format!("{prefix}.tasks"), 1).await?;
     let held = other
         .poll_task()
         .await?

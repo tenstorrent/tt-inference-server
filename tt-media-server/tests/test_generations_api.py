@@ -2886,3 +2886,58 @@ async def test_ideogram_rejects_an_unserved_size(
         "unsupported size 2048x1152; this deployment serves [(2048, 2048)]"
     )
     assert device.requests == [] and (await client.get("/v1/jobs")).json() == []
+
+
+@pytest.mark.parametrize("loss", ["file", "directory"])
+async def test_lost_s3_fallback_reports_terminal_failure(
+    generations_app, s3_store, tmp_path, loss
+):
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(_LTX[1], json={"prompt": "a violinist"})
+    job = await _wait_final(client, response.json()["id"])
+    assert job["status"] == "completed"
+    path = f"/v1/jobs/{job['id']}"
+    directory = tmp_path / job["id"]
+    if loss == "file":
+        (directory / "0.mp4").unlink()
+        assert (await client.get(path + "/content/0")).status_code == 404
+    else:
+        directory.rename(tmp_path / "unavailable")
+
+    for _ in range(2):
+        poll = await client.get(path)
+        assert poll.status_code == 200
+        failed = poll.json()
+        assert failed["status"] == "failed"
+        assert failed["error"]["code"] == "output_lost"
+        assert failed["expires_at"] == job["expires_at"]
+        assert "outputs" not in failed
+    assert (await client.get("/v1/jobs")).json() == [failed]
+    assert (await client.get(path + "/content/0")).status_code == 409
+
+
+async def test_published_output_survives_loss_of_local_manifest(
+    generations_app, s3_store, tmp_path
+):
+    from urllib.parse import urlsplit
+
+    s3_store.create_bucket(Bucket=_BUCKET)
+    client, _ = _ltx_app(generations_app)
+    response = await client.post(_LTX[1], json={"prompt": "a violinist"})
+    job = await _wait_final(client, response.json()["id"])
+    directory = tmp_path / job["id"]
+    local = (directory / "0.mp4").read_bytes()
+    directory.rename(tmp_path / "unavailable")
+    path = f"/v1/jobs/{job['id']}"
+    poll = await client.get(path)
+    assert poll.status_code == 200
+    assert poll.json()["status"] == "completed"
+    (output,) = poll.json()["outputs"]
+    assert "key" not in output and "file" not in output
+    key = f"outputs/dc-a/{job['id']}/0.mp4"
+    assert urlsplit(output["url"]).path.endswith("/" + key)
+    assert s3_store.get_object(Bucket=_BUCKET, Key=key)["Body"].read() == local
+    assert (await client.get(path + "/content/0")).status_code == 404
+    assert (await client.get(path)).json()["status"] == "completed"
+    assert (await client.delete(path)).status_code == 200
+    assert (await client.get(path)).status_code == 404

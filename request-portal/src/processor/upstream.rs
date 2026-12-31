@@ -16,12 +16,10 @@
 //!   all share the time left before the caller gives up; nothing runs for a
 //!   caller who is gone.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use http::uri::{Authority, Scheme};
 use http::{HeaderName, HeaderValue, Request, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -33,7 +31,6 @@ use crate::config::model::{RetryConfig, UpstreamConfig};
 use crate::envelope::{Outcome, RequestEnvelope};
 use crate::http::headers::{response_header_allowed, upstream_request_header_allowed};
 use crate::observability::metrics::{TopicHandles, class_index};
-use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[cfg(feature = "tls")]
 type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
@@ -42,10 +39,9 @@ type Connector = HttpConnector;
 
 type HyperClient = Client<Connector, Full<Bytes>>;
 
-/// Rotate the first server per queued task. Only connect failures advance the iterator.
+/// Shared clients for a set of local inference servers.
 pub(super) struct Pool {
     pub servers: Vec<Upstream>,
-    cursor: std::sync::atomic::AtomicUsize,
 }
 
 impl Pool {
@@ -56,75 +52,26 @@ impl Pool {
             member.url.clone_from(url);
             servers.push(Upstream::new(&member)?);
         }
-        Ok(Self {
-            servers,
-            cursor: Default::default(),
-        })
-    }
-
-    fn next_index(&self) -> usize {
-        self.cursor
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            % self.servers.len()
-    }
-
-    /// A reservation spans all topics using this pool. Probes run in parallel
-    /// and dropping the losing futures releases their locks.
-    pub(super) async fn reserve(&self, limit: u64) -> Option<Assignment> {
-        let mut probes = FuturesUnordered::new();
-        let start = self.next_index();
-        for offset in 0..self.servers.len() {
-            let index = (start + offset) % self.servers.len();
-            let server = &self.servers[index];
-            probes.push(async move {
-                // Queue behind a competing probe, but recheck other servers
-                // if this one has a long HTTP submission in progress.
-                let guard = tokio::time::timeout(
-                    Duration::from_millis(50),
-                    server.reservation.clone().lock_owned(),
-                )
-                .await
-                .ok()?;
-                server
-                    .accepts_job(limit)
-                    .await
-                    .then_some(Assignment::Reserved {
-                        index,
-                        _guard: guard,
-                    })
-            });
-        }
-        while let Some(candidate) = probes.next().await {
-            if candidate.is_some() {
-                return candidate;
-            }
-        }
-        None
-    }
-
-    // A reserved request must never fail over to an unprobed server.
-    pub fn candidates(&self, assignment: Option<&Assignment>) -> impl Iterator<Item = &Upstream> {
-        let (servers, start) = match assignment {
-            Some(Assignment::Reserved { index, .. } | Assignment::Worker { index, .. }) => {
-                (&self.servers[*index..=*index], 0)
-            }
-            None => (self.servers.as_slice(), self.next_index()),
-        };
-        servers.iter().cycle().skip(start)
+        Ok(Self { servers })
     }
 }
 
-/// Dropping the assignment ends the HTTP submission, including retries.
-/// Completion publication and ACK still hold the per-queue permit.
-pub(super) enum Assignment {
-    Reserved {
-        index: usize,
-        _guard: OwnedMutexGuard<()>,
-    },
+/// Each operation stays pinned to its server across HTTP retries.
+pub(super) enum Dispatch {
+    Owner(usize),
+    // Release the worker as soon as HTTP processing ends, before publication.
     Worker {
         index: usize,
         _done: tokio::sync::oneshot::Sender<()>,
     },
+}
+
+impl Dispatch {
+    fn index(&self) -> usize {
+        match *self {
+            Self::Owner(index) | Self::Worker { index, .. } => index,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -134,7 +81,6 @@ struct Liveness {
 }
 
 pub struct Upstream {
-    reservation: Arc<Mutex<()>>,
     client: HyperClient,
     scheme: Scheme,
     authority: Authority,
@@ -225,7 +171,6 @@ impl Upstream {
             builder.http2_only(true);
         }
         Ok(Self {
-            reservation: Arc::default(),
             client: builder.build(connector),
             scheme,
             authority,
@@ -311,41 +256,30 @@ impl Upstream {
         h.insert("x-portal-id", id);
         Ok(req)
     }
+}
 
-    /// Run the call. `budget` is the time left before the caller gives up (or
-    /// the topic's own limit, whichever is shorter).
-    pub async fn execute<'a>(
-        candidates: impl Iterator<Item = &'a Upstream>,
+/// Per-call settings shared by owner lookups and generation submissions.
+pub(super) struct Call<'a> {
+    pub retry: &'a RetryConfig,
+    pub budget: Duration,
+    pub max_response_bytes: usize,
+    pub metrics: &'a TopicHandles,
+}
+
+impl Pool {
+    pub(super) async fn execute(
+        &self,
+        dispatch: Dispatch,
         env: &RequestEnvelope,
-        retry: &RetryConfig,
-        budget: Duration,
-        max_response_bytes: usize,
-        metrics: &TopicHandles,
+        call: Call<'_>,
+        progress: &mut super::Progress<'_>,
     ) -> CallResult {
-        Self::execute_with_journal(
-            candidates,
-            env,
+        let Call {
             retry,
             budget,
             max_response_bytes,
             metrics,
-            &mut super::Progress::default(),
-        )
-        .await
-    }
-
-    pub(super) async fn execute_with_journal<'a>(
-        mut candidates: impl Iterator<Item = &'a Upstream>,
-        env: &RequestEnvelope,
-        retry: &RetryConfig,
-        budget: Duration,
-        max_response_bytes: usize,
-        metrics: &TopicHandles,
-        progress: &mut super::Progress<'_>,
-    ) -> CallResult {
-        let mut server = candidates
-            .next()
-            .expect("upstreams always have a primary URL");
+        } = call;
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
         let mut attempt = match progress.journal.map(|j| &j.state) {
@@ -374,6 +308,7 @@ impl Upstream {
                     "the deadline passed before the inference server answered",
                 );
             }
+            let server = &self.servers[dispatch.index()];
             let request = match server.request(env) {
                 Ok(r) => r,
                 Err(e) => {
@@ -411,9 +346,8 @@ impl Upstream {
                         if connect && retry.on_connect_error && attempt < retry.max_attempts {
                             let delay = backoff(retry, attempt, None);
                             if delay < left() {
-                                server = candidates.next().unwrap_or(server);
-                                metrics.retries_connect.inc();
                                 tokio::time::sleep(delay).await;
+                                metrics.retries_connect.inc();
                                 continue;
                             }
                         }
@@ -645,7 +579,6 @@ mod tests {
             deadline_ms: 0,
             reply: crate::envelope::ReplyAddress {
                 topic: "c".into(),
-                partition: Some(0),
                 instance: "s".into(),
             },
             headers: vec![

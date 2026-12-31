@@ -96,16 +96,10 @@ const JOBS: &str = "
       probe: '/v1/videos/generations/{job}'
 ";
 
-fn config(upstream: &str, jobs: &str, rabbit: bool) -> Config {
-    let transport = if rabbit {
-        "rabbitmq: { url_env: TEST_AMQP_URL, exchange: test }"
-    } else {
-        "kafka: { brokers: 'memory:0' }"
-    };
+fn config(upstream: &str, jobs: &str) -> Config {
     let yaml = format!(
         "version: 1
-{transport}
-completions: {{ partitions: 4 }}
+rabbitmq: {{ url_env: TEST_AMQP_URL, exchange: test }}
 topics: {{ video: {{ upstream: media, concurrency: 1 }} }}
 routes:
   - match: {{ method: POST, path: ['/v1/generations/**', '/v1/videos/generations/i2v'] }}
@@ -141,12 +135,8 @@ impl Fleet {
     }
 
     async fn grouped(groups: Vec<Vec<MockInference>>, jobs: &str) -> Self {
-        Self::with_transport(groups, jobs, false).await
-    }
-
-    async fn with_transport(groups: Vec<Vec<MockInference>>, jobs: &str, rabbit: bool) -> Self {
-        let sender_config = config("http://127.0.0.1:9", jobs, rabbit);
-        let bus = MemoryBus::new(&sender_config.completions.topic, 4).queue_mode(rabbit);
+        let sender_config = config("http://127.0.0.1:9", jobs);
+        let bus = MemoryBus::new(&sender_config.completions.topic);
         let metrics = Metrics::new("test");
         let Started {
             sender,
@@ -209,7 +199,7 @@ impl Fleet {
     }
 
     async fn add_group(&mut self, group: Vec<MockInference>) {
-        let mut cfg = config(&group[0].url(), &self.jobs, !self.bus.retained_log());
+        let mut cfg = config(&group[0].url(), &self.jobs);
         cfg.upstreams.get_mut("media").unwrap().additional_urls =
             group.iter().skip(1).map(|s| s.url()).collect();
         let name = format!("processor-{}", self.processors.len());
@@ -314,13 +304,12 @@ async fn dc_two_processors_find_four_owners_and_target_repeat_polls() {
 
 #[tokio::test]
 async fn rabbit_cached_operations_recheck_only_the_local_owner() {
-    let f = Fleet::with_transport(
+    let f = Fleet::grouped(
         vec![
             vec![job_api("a", &["a"]).await, job_api("b", &["b"]).await],
             vec![job_api("c", &["c"]).await],
         ],
         JOBS,
-        true,
     )
     .await;
     assert_eq!(f.get("/v1/jobs/b").await.json()["server"], "b");
@@ -373,12 +362,7 @@ async fn rabbit_failed_cancel_after_positive_probe_is_not_broadcast_again() {
         }
     })
     .await;
-    let f = Fleet::with_transport(
-        vec![vec![owner], vec![job_api("c", &["c"]).await]],
-        JOBS,
-        true,
-    )
-    .await;
+    let f = Fleet::grouped(vec![vec![owner], vec![job_api("c", &["c"]).await]], JOBS).await;
     assert_eq!(f.get("/v1/jobs/b").await.status, StatusCode::OK);
     let result = f.call("POST", "/v1/jobs/b/cancel", &[]).await;
     assert_eq!(result.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -435,15 +419,23 @@ async fn dc_failed_member_does_not_create_a_false_404() {
 }
 
 #[tokio::test]
-async fn dc_submissions_rotate_between_local_servers() {
-    let f = Fleet::grouped(
-        vec![vec![
-            MockInference::start(|_: &Seen| Answer::status(202, "a")).await,
-            MockInference::start(|_: &Seen| Answer::status(202, "b")).await,
-        ]],
-        JOBS,
-    )
-    .await;
+async fn dc_submissions_follow_capacity_on_each_local_server() {
+    let available = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = |index| {
+        let ready = available.clone();
+        MockInference::with_probes(move |req| {
+            if req.target == "/tt-liveness" {
+                return Answer::ok(serde_json::json!({
+                    "model_ready": true,
+                    "queue_size": usize::from(ready.load(std::sync::atomic::Ordering::SeqCst) != index)
+                }).to_string());
+            }
+            assert_eq!(ready.load(std::sync::atomic::Ordering::SeqCst), index);
+            ready.store(1 - index, std::sync::atomic::Ordering::SeqCst);
+            Answer::status(202, "accepted")
+        })
+    };
+    let f = Fleet::grouped(vec![vec![server(0).await, server(1).await]], JOBS).await;
     for _ in 0..4 {
         assert_eq!(
             f.call("POST", "/v1/generations/demo/video", &[])
@@ -452,8 +444,16 @@ async fn dc_submissions_rotate_between_local_servers() {
             StatusCode::ACCEPTED
         );
     }
-    assert_eq!(f.servers[0].calls(), 2);
-    assert_eq!(f.servers[1].calls(), 2);
+    for server in &f.servers {
+        assert_eq!(
+            server
+                .seen()
+                .iter()
+                .filter(|r| r.target != "/tt-liveness")
+                .count(),
+            2
+        );
+    }
 }
 
 async fn three() -> Fleet {
@@ -941,7 +941,7 @@ async fn sender_caps_aggregate_list_and_marks_omitted_reply() {
 }
 
 #[tokio::test]
-async fn a_refused_connection_uses_the_next_member() {
+async fn a_server_that_refuses_probes_leaves_the_submission_for_a_ready_worker() {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let mut down = MockInference::start(|_| Answer::status(500, "unreachable")).await;

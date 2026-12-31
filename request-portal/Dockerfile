@@ -9,28 +9,18 @@
 #   docker build --target processor -t tt-request-portal-processor .     # the same binary, `processor` by default
 #   docker build --target mock-inference -t tt-request-portal-mock .     # a stand-in inference server (demos, benchmarks)
 #
-#   docker run --rm -p 8090:8090 -e REQUEST_PORTAL_KAFKA_BROKERS=redpanda:9092 \
-#     tt-request-portal sender
-#   docker run --rm -e REQUEST_PORTAL_KAFKA_BROKERS=redpanda:9092 \
-#     -e MEDIA_SERVER_URL=http://tt-media-server:8000 tt-request-portal processor
-#
-# `docker compose up` (docker-compose.yml) runs the whole thing against Redpanda.
+# Export REQUEST_PORTAL_AMQPS_URL for an isolated vhost before running
+# docker compose up --build. See RABBITMQ.md for private CA and mTLS setup.
 #
 # Do not publish the admin ports (9902 sender, 9903 processor): they are
 # unauthenticated.
 
 FROM rust:1.96.1-bookworm AS build
 WORKDIR /src
-# librdkafka is built from source (it needs cmake) and linked statically with
-# OpenSSL, zlib and zstd, so the runtime image needs nothing but libc.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends cmake \
- && rm -rf /var/lib/apt/lists/*
 # rust-toolchain.toml is deliberately not copied: the image already pins 1.96.1,
 # and the file would make rustup fetch rustfmt/clippy for nothing.
 COPY Cargo.toml Cargo.lock ./
-# Dependencies first, against stub sources, so that changing the code does not
-# rebuild librdkafka (minutes) every time.
+# Cache dependencies separately from portal sources.
 RUN mkdir -p src examples \
  && echo 'fn main() {}' > src/main.rs \
  && touch src/lib.rs \
@@ -46,14 +36,8 @@ RUN touch src/main.rs src/lib.rs examples/mock_inference.rs \
 # ---------------------------------------------------------------------------
 # The portal. `sender` and `processor` are the same image with a default mode.
 FROM debian:bookworm-slim AS base
-# ca-certificates: Kafka over TLS to a broker with a publicly signed certificate
-# (librdkafka reads the system store). https inference servers use compiled-in
-# roots and do not need it. Not --system: with an explicit uid above 999 useradd
-# warns about it.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/* \
- && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin portal
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin portal \
+ && install -d -m 0700 -o portal -g portal /var/lib/request-portal/journal
 COPY --from=build /src/target/release/request-portal /usr/local/bin/request-portal
 COPY config /etc/request-portal
 USER 10001

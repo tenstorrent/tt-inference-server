@@ -27,10 +27,6 @@ pub(super) enum State {
         topic: String,
         metadata: String,
         timestamp_ms: i64,
-        // None means the first send has not started. Older journals omitted
-        // this field and could have sent, so verify them from offset zero.
-        #[serde(default = "legacy_cursor")]
-        scan_from: Option<i64>,
     },
     Done,
     Failed(super::replay::Failure),
@@ -42,10 +38,6 @@ pub(super) enum State {
         status: u16,
         job_id: Option<String>,
     },
-}
-
-fn legacy_cursor() -> Option<i64> {
-    Some(0)
 }
 
 struct Files {
@@ -140,25 +132,20 @@ impl Journal {
         durable(move || op(&files)).await
     }
 
-    pub fn pending(&self) -> Option<(OutRecord, Option<i64>)> {
+    pub fn pending(&self) -> Option<OutRecord> {
         if let State::Pending {
             topic,
             metadata,
             timestamp_ms,
-            scan_from,
         } = &self.state
         {
-            Some((
-                OutRecord {
-                    topic: topic.as_str().into(),
-                    partition: Some(0),
-                    key: self.files.id.to_string().into(),
-                    headers: Headers::default(),
-                    payload: metadata.clone().into(),
-                    timestamp_ms: *timestamp_ms,
-                },
-                *scan_from,
-            ))
+            Some(OutRecord {
+                topic: topic.as_str().into(),
+                key: self.files.id.to_string().into(),
+                headers: Headers::default(),
+                payload: metadata.clone().into(),
+                timestamp_ms: *timestamp_ms,
+            })
         } else {
             None
         }
@@ -221,13 +208,11 @@ mod tests {
                 topic: "dead".into(),
                 metadata: "{}".into(),
                 timestamp_ms: 123,
-                scan_from: Some(42),
             })
             .await;
         drop(second);
         let recovered = open().await;
-        let (record, from) = recovered.pending().unwrap();
-        assert_eq!(from, Some(42));
+        let record = recovered.pending().unwrap();
         assert_eq!(record.timestamp_ms, 123);
         assert_eq!(record.key, id.to_string());
         recovered.save(State::Done).await;

@@ -4,7 +4,7 @@
 //! Calls about a job that exists, on the processor.
 //!
 //! Discovery reaches every processor. RabbitMQ delivers a targeted job call
-//! to the owner's queue only. Kafka readers filter polls by processor ID.
+//! to the owner's queue only.
 //! A call for one job is preceded by the route's probe, a read-only
 //! request that tells whether this server holds the job; only the server that
 //! does is sent the call itself, so a cancel or a delete never reaches a
@@ -28,7 +28,7 @@ use http::Method;
 use tokio::sync::{Semaphore, watch};
 
 use super::publish::publish;
-use super::upstream::{CallResult, Pool};
+use super::upstream::{Call, CallResult, Dispatch, Pool};
 use super::{Shared, TopicHandles};
 use crate::bus::{Consumer, Delivery, RecvError};
 use crate::config::model::RetryConfig;
@@ -229,15 +229,19 @@ impl LocalOwners {
 impl JobsRuntime {
     async fn ask(&self, index: usize, env: &RequestEnvelope, shared: &Shared) -> CallResult {
         let left = Duration::from_millis((env.deadline_ms - now_ms()).max(0) as u64);
-        super::upstream::Upstream::execute(
-            std::iter::once(&self.upstream.servers[index]),
-            env,
-            &self.once,
-            left,
-            shared.max_response_bytes,
-            &self.handles,
-        )
-        .await
+        self.upstream
+            .execute(
+                Dispatch::Owner(index),
+                env,
+                Call {
+                    retry: &self.once,
+                    budget: left,
+                    max_response_bytes: shared.max_response_bytes,
+                    metrics: &self.handles,
+                },
+                &mut super::Progress::default(),
+            )
+            .await
     }
 
     async fn resolve(
@@ -394,7 +398,7 @@ async fn handle(jobs: &JobsRuntime, shared: &Shared, d: Delivery) {
         Ok(env) => env,
         Err(e) => {
             jobs.handles.result(TaskResult::Invalid).inc();
-            tracing::warn!(topic = %jobs.topic, offset = d.offset, error = %e, "discarding an invalid job call");
+            tracing::warn!(topic = %jobs.topic, delivery_tag = d.delivery_tag, error = %e, "discarding an invalid job call");
             return;
         }
     };

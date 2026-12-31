@@ -349,6 +349,25 @@ class HarborEvalConfig:
     # agent egress (``[agent] network_mode = "no-network"``, e.g. DeepSWE):
     # the endpoint's host joins Harbor's run-specific agent allowlist.
     allow_agent_endpoint: bool = False
+    # SWE-bench Pro (docker environment): cut each task repository to its base
+    # commit before the agent starts; the verifier rebuilds the gold test files
+    # from the task's test_patch (llm_module/agentic/swe_bench_pro_history_cut.sh).
+    swe_bench_pro_history_cut: bool = False
+    # Block the agent's network during the agent phase only (Harbor's own
+    # ``[agent] network_mode = "no-network"``, set in a local copy of the pinned
+    # tasks: llm_module/agentic/agent_no_network.py). Needs dataset_ref, exact
+    # task_names and allow_agent_endpoint.
+    agent_no_network: bool = False
+    # Remove an answer a task image ships in its git repository (the planted
+    # problem is an uncommitted edit, HEAD and history hold the fix, e.g.
+    # Terminal-Bench 2.1 fix-code-vulnerability): run a local copy of the
+    # pinned tasks in which each task of GIT_ANSWER_TASKS replaces its
+    # repository with a one-commit history of the shipped tree before the agent
+    # starts and runs its agent phase offline, since the fix is also upstream
+    # (llm_module/agentic/task_git_reset.py). Needs dataset_ref, exact task_names,
+    # allow_agent_endpoint and the docker environment (refused on others before
+    # any trial).
+    task_git_reset: bool = False
     # Images ``docker pull``-ed (with retries) before ``harbor run`` when the
     # environment is docker and the image is not already local, e.g. the base
     # image every trial's environment build starts FROM: concurrent trials
@@ -364,6 +383,24 @@ class HarborEvalConfig:
     # labelled ApiRateLimitError and dropped although it finished and was
     # graded. Leave False for benchmarks whose references used Harbor's score.
     score_all_trials: bool = False
+    # Before the run, check that every requested task name is in the dataset at
+    # dataset_ref, and fail the eval naming the missing ones (Harbor matches
+    # names case-sensitively and drops a name that matches nothing while the
+    # others run: llm_module/agentic/dataset_task_names.py). Score from each
+    # trial's verifier reward over the requested trials (task_names, capped by
+    # n_tasks, times n_attempts): a task that did not run, crashed or has no
+    # reward counts as not solved. Needs dataset_ref and exact task_names.
+    score_requested_tasks: bool = False
+    # Score from each trial's verifier reward (as score_all_trials), but count a
+    # rewarded trial only when the automatic solve audit finds none of: git
+    # remote access, a download from a code forge or package index, the gh
+    # client, an install of the task's own package (all only when the agent had
+    # network), a read of history past the base commit (only for SWE-bench Pro
+    # without swe_bench_pro_history_cut, whose images hold the fix commit). The
+    # report lists each disqualified trial with
+    # its reason (llm_module/agentic/solve_audit.py). For gates that count
+    # audited solves, so a verifier reward alone never passes them.
+    audit_solves: bool = False
 
 
 TerminalBenchEvalConfig = HarborEvalConfig
@@ -1067,7 +1104,8 @@ QWQ_R1_REQUEST_TIMEOUT_S = 3 * 60 * 60
 # 1 of 5 in CI. The constructors below hold everything these tasks share; each model's call
 # states only what is its own (sampling, token budgets, task subset). Used by the QB2-only
 # repos' shared configs below and by the per-profile EVAL_CONFIG_VARIANTS at the end of
-# this file.
+# this file. A model whose bring-up set its own gates runs the bring-up's task lists instead:
+# ``min_solved`` on the Terminal-Bench helper, ``_qb2_deepswe_task`` for DeepSWE v1.1.
 _QB2_TERMINAL_BENCH_2_1_SUBSET = (
     "terminal-bench/openssl-selfsigned-cert",
     "terminal-bench/sqlite-db-truncate",
@@ -1099,8 +1137,60 @@ _QB2_SWE_BENCH_VERIFIED_SUBSET = (
     "scikit-learn__scikit-learn-14141",
     "pydata__xarray-4629",
 )
+# Muse-Glimmer-1.5-30B's bring-up eval lists (tt-metal bring-up efc10e7e52f,
+# models/autoports/meta_models_muse_glimmer_1_5_30b/evals/tasks.json): drawn with seed 20261225,
+# stratified, before any model run. Two drawn tasks whose reference solution failed on the
+# bring-up host were replaced from its reserve list before any run: Terminal-Bench
+# mcmc-sampling-stan -> fix-code-vulnerability, DeepSWE eicrud-keyset-pagination-cursor ->
+# arktype-json-schema-refs-dependencies. Its gates (run_spec.json): >= 3 of 10 and >= 11 of 20.
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS = (
+    "terminal-bench/pytorch-model-recovery",
+    "terminal-bench/vulnerable-secret",
+    "terminal-bench/fix-code-vulnerability",
+    "terminal-bench/raman-fitting",
+    "terminal-bench/fix-git",
+    "terminal-bench/reshard-c4-data",
+    "terminal-bench/mteb-retrieve",
+    "terminal-bench/polyglot-c-py",
+    "terminal-bench/sam-cell-seg",
+    "terminal-bench/model-extraction-relu-logits",
+)
+_MUSE_GLIMMER15_DEEPSWE_TASKS = (
+    "textual-richlog-follow-state",
+    "scc-bounded-memory-spilling",
+    "kysely-window-grouping-helpers",
+    "mnamer-daemon-watch-lifecycle",
+    "dasel-html-document-format",
+    "arktype-json-schema-refs-dependencies",
+    "psd-tools-blend-range-api",
+    "ts-pattern-match-each",
+    "textual-kitty-key-phases",
+    "pebble-durability-wait-apis",
+    "kea-atomic-signal-selectors",
+    "python-statemachine-state-data-scoping",
+    "koota-composite-trait-aspects",
+    "tengo-callable-instance-isolation",
+    "igel-persist-feature-schema",
+    "wazero-multi-module-snapshots",
+    "kgateway-consistent-hash-policy",
+    "query-persist-restored-query-state",
+    "wasmi-trap-coredumps",
+    "testem-per-launcher-reports",
+)
 _TERMINAL_BENCH_2_1_N_TASKS = 89
 _THINKING_ON = {"enable_thinking": True}
+
+# scale-ai/swe-bench-pro on the Harbor Hub (the 731 V1 tasks), revision 2: the content digest
+# whose task hashes equal the tencent/Hy4.1-flash bring-up's local copies of its tasks.
+SWE_BENCH_PRO_DATASET_REF = (
+    "sha256:88411d32ff27e53a4c1a7e29f0c2aeba180c8e5d60f221cab5ed56325f33549d"
+)
+
+# Agent environment of every SWE-bench Pro run. LiteLLM (mini-swe-agent's client, 1.115.1)
+# downloads its model cost map from GitHub at the first call unless told to use the copy it
+# ships: on the musl (Alpine) task images that download segfaults (exit 139, e.g.
+# protonmail/webclients), and with the agent's network blocked it retries and times out.
+SWE_BENCH_PRO_AGENT_ENV = {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}
 
 
 @dataclass(frozen=True)
@@ -1147,26 +1237,76 @@ _ORNITH_CODING_SAMPLING = _QB2Sampling(
 _NANBEIGE_AGENTIC_SAMPLING = _QB2Sampling(
     temperature=1.0, top_p=0.95, presence_penalty=0.0
 )
+# gemma-4-12B-it model-card sampling (temperature 1.0, top_p 0.95, top_k 64), thinking on per
+# request; top_k 64 is inside the gemma4-12b-p150 device sampler (top-64).
+_GEMMA4_CARD_SAMPLING = _QB2Sampling(
+    temperature=1.0, top_p=0.95, top_k=64, chat_template_kwargs=_THINKING_ON
+)
 
 
-def _qb2_one_of_five_score() -> EvalTaskScore:
-    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+@dataclass(frozen=True)
+class _ReasoningEffortSampling(_QB2Sampling):
+    """_QB2Sampling plus a request-level ``reasoning_effort``, sent in extra_body.
+
+    For Mistral-tokenizer servers, which refuse any request that carries
+    ``chat_template_kwargs`` (HTTP 400, "chat_template is not supported for
+    Mistral tokenizers"). vLLM turns a request ``reasoning_effort`` other than
+    "none" into enable_thinking itself.
+    """
+
+    reasoning_effort: Optional[str] = None
+
+    def openai_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().openai_kwargs()
+        if self.reasoning_effort is not None:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body["reasoning_effort"] = self.reasoning_effort
+            kwargs["extra_body"] = extra_body
+        return kwargs
+
+
+# NemoChonk-Nano-95B-A7B-Preview bring-up agentic sampling: card temperature 1.0 and top_p 1.0 (min_p 0.005 is the
+# server default) with explicit Max reasoning, sent as the request's reasoning_effort in extra_body as the bring-up's
+# SWE-bench harness did (eval/swe.py). No chat_template_kwargs: the server runs the Mistral tokenizer, which answers
+# 400 to any request that carries them (release run 51008042448 lost every agentic trial to that). The server's own
+# default is a direct answer (enable_thinking false, effort low); a request effort of max turns thinking on.
+_NEMOCHONK_AGENTIC_SAMPLING = _ReasoningEffortSampling(
+    temperature=1.0,
+    top_p=1.0,
+    reasoning_effort="max",
+)
+
+# Muse-Glimmer-1.5-30B model-card sampling (temperature 1.0, top_p 0.95, top_k 64); the served chat template
+# defaults to the card's reasoning effort xhigh, so no effort or chat_template_kwargs are sent.
+_MUSE_GLIMMER15_CARD_SAMPLING = _QB2Sampling(temperature=1.0, top_p=0.95, top_k=64)
+
+
+def _qb2_solved_score(*, n_tasks: int, min_solved: int) -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= min_solved of n_tasks.
+
+    The match is the gate in percent, so floor(n_tasks * score%) = min_solved; min_correct keeps
+    the absolute count when an errored trial shrinks n (errors count as not solved).
+    """
     return EvalTaskScore(
         published_score=None,
         published_score_ref=None,
-        # CI gate on the 5-task subset: at least one solved, floor(5 * 20%) = 1;
-        # min_correct keeps it at 1 when an errored trial shrinks n.
         mode_reference_scores={
             EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
-                score=20.0,
-                ref="CI gate: at least 1 of 5 tasks solved",
+                score=100.0 * min_solved / n_tasks,
+                ref=f"CI gate: at least {min_solved} of {n_tasks} tasks solved",
                 tolerance=0.0,
-                min_correct=1,
+                min_correct=min_solved,
             ),
         },
         score_func=score_task_single_key,
         score_func_kwargs={"result_keys": ["accuracy"], "unit": "percent"},
     )
+
+
+def _qb2_one_of_five_score() -> EvalTaskScore:
+    """No published score (a subset is not comparable to a full-set one); CI needs >= 1 of 5."""
+    # floor(5 * 20%) = 1.
+    return _qb2_solved_score(n_tasks=5, min_solved=1)
 
 
 def _qb2_terminal_bench_2_1_task(
@@ -1181,6 +1321,9 @@ def _qb2_terminal_bench_2_1_task(
     llm_timeout_sec: int = 60 * 60,
     n_concurrent_trials: int = 5,
     smoke_test_limit: int = 2,
+    min_solved: Optional[int] = None,
+    max_turns: Optional[int] = None,
+    audit_solves: bool = False,
 ) -> EvalTask:
     """Terminal-Bench 2.1 with terminus-2 (JSON-in-text actions), one attempt per task.
 
@@ -1189,11 +1332,17 @@ def _qb2_terminal_bench_2_1_task(
     The default 2 h per task is the IFM/K2-Horizon-7B setting: five tasks at five
     concurrent trials run as one wave, so the slowest task sets the wall time.
     ``max_output_tokens`` is both the agent's output budget and the request max_tokens.
+    ``min_solved`` sets the ci-nightly gate to that many solved of the subset (a bring-up's
+    own gate); None keeps the shared 1 of 5. ``max_turns`` caps terminus-2's turns; None
+    leaves it uncapped. ``audit_solves`` counts only solves that pass the automatic solve
+    audit (``HarborEvalConfig.audit_solves``), for a gate on audited solves.
     """
     agent_kwargs: Dict[str, Any] = {
         "parser_name": "json",
         "temperature": sampling.temperature,
     }
+    if max_turns is not None:
+        agent_kwargs["max_turns"] = max_turns
     if interleaved_thinking:
         agent_kwargs["interleaved_thinking"] = True
     agent_kwargs["model_info"] = {
@@ -1214,7 +1363,9 @@ def _qb2_terminal_bench_2_1_task(
     return EvalTask(
         task_name="terminal_bench_2_1",
         workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
-        score=_qb2_one_of_five_score(),
+        score=_qb2_one_of_five_score()
+        if min_solved is None
+        else _qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
         agentic_eval_config=TerminalBenchEvalConfig(
             dataset="terminal-bench/terminal-bench-2-1",
             agent="terminus-2",
@@ -1227,8 +1378,135 @@ def _qb2_terminal_bench_2_1_task(
             agent_timeout_sec=agent_timeout_sec,
             agent_kwargs=agent_kwargs,
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+            audit_solves=audit_solves,
         ),
         limit_samples_map=limit_samples_map,
+    )
+
+
+# Muse-Glimmer-1.5's Terminal-Bench 2.1 (settings in its EvalConfig entry), pinned at the dataset version its full
+# runs used (agentic-models 52428113870, tt-shield 52556895244: all 10 task digests equal), and with
+# fix-code-vulnerability's answer removed from its image's git (task_git_reset: HEAD and history hold the fix) and
+# out of the agent's reach upstream (task_git_reset also runs that task's agent offline: agentic-models 52720296626
+# cloned bottle and read the fix; allow_agent_endpoint lets the agent reach the server).
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF = (
+    "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
+)
+_muse_glimmer15_tb = _qb2_terminal_bench_2_1_task(
+    sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+    max_input_tokens=960 * 1024,
+    max_output_tokens=64 * 1024,
+    task_subset=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASKS,
+    interleaved_thinking=True,
+    llm_timeout_sec=3 * 60 * 60,
+    n_concurrent_trials=4,
+    min_solved=3,
+    max_turns=250,
+)
+_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK = replace(
+    _muse_glimmer15_tb,
+    agentic_eval_config=replace(
+        _muse_glimmer15_tb.agentic_eval_config,
+        dataset_ref=_MUSE_GLIMMER15_TERMINAL_BENCH_2_1_REF,
+        task_git_reset=True,
+        allow_agent_endpoint=True,
+    ),
+)
+
+
+def _qb2_swe_bench_pro_task(
+    *,
+    sampling: _QB2Sampling,
+    task_subset,
+    min_solved: int,
+    max_tokens: int = 32 * 1024,
+    agent_version: str = MINI_SWE_AGENT_VERSION,
+    agent_config: Optional[Dict[str, Any]] = None,
+    agent_timeout_sec: Optional[int] = None,
+    timeout_multiplier: Optional[float] = None,
+    agent_setup_timeout_multiplier: Optional[float] = None,
+    llm_timeout_sec: int = 60 * 60,
+    n_concurrent_trials: int = 4,
+    smoke_test_limit: int = 1,
+    history_cut: bool = True,
+    agent_no_network: bool = True,
+    agent_env: Optional[Dict[str, str]] = None,
+    audit_solves: bool = False,
+) -> EvalTask:
+    """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
+    mini-swe-agent, one attempt per task, the subset in every mode.
+
+    Task names are exact ``scale-ai/instance_<...>`` names. Harbor's in-task verifier grades
+    each trial. ``min_solved`` of the subset is the ci-nightly gate (``_qb2_solved_score``).
+    ``agent_config`` is merged into mini-swe-agent's config (``agent`` section; the ``model``
+    section carries the sampling). ``agent_timeout_sec`` None keeps each task's own limit
+    (times ``timeout_multiplier``).
+
+    Two leak protections, on by default (turn one off only to reproduce an old, leaky score):
+
+    - ``history_cut``: the original task images hold the upstream repository's full history,
+      including each task's fix commit. Before the agent starts, every commit, ref, tag,
+      reflog and object past the task's base commit is removed; the verifier rebuilds the
+      gold test files from the task's ``test_patch`` (llm_module/agentic/swe_bench_pro_*.sh).
+    - ``agent_no_network``: the agent phase runs with Harbor's own
+      ``[agent] network_mode = "no-network"`` (set in a local copy of the pinned tasks,
+      llm_module/agentic/agent_no_network.py) and only the inference server allowed, so
+      the fix cannot be fetched from GitHub either. Agent setup and the verifier keep the
+      task's network.
+
+    Always on: every name in ``task_subset`` must be in the pinned dataset (else the eval
+    fails before any trial, naming the missing ones; Hub names are lower case and Harbor
+    matches case-sensitively), and the score is solved / requested, a task that did not
+    run or crashed counting as not solved. ``agent_env`` adds to the agent's environment;
+    ``LITELLM_LOCAL_MODEL_COST_MAP=True`` is set by default: LiteLLM otherwise downloads
+    its model cost map at the first call, which segfaults (exit 139) on the musl (Alpine)
+    task images and only times out when the agent's network is blocked.
+
+    ``audit_solves`` counts only solves that pass the automatic solve audit
+    (``HarborEvalConfig.audit_solves``), for a gate on audited solves.
+    """
+    subset = list(task_subset)
+    config: Dict[str, Any] = dict(agent_config or {})
+    model = dict(config.pop("model", {}))
+    model["model_kwargs"] = {
+        **model.get("model_kwargs", {}),
+        "temperature": sampling.temperature,
+        **sampling.openai_kwargs(),
+    }
+    config["model"] = model
+    return EvalTask(
+        task_name="swe_bench_pro",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
+        agentic_eval_config=HarborEvalConfig(
+            dataset="scale-ai/swe-bench-pro",
+            dataset_ref=SWE_BENCH_PRO_DATASET_REF,
+            agent="mini-swe-agent",
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            agent_timeout_sec=agent_timeout_sec,
+            timeout_multiplier=timeout_multiplier,
+            agent_setup_timeout_multiplier=agent_setup_timeout_multiplier,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": config,
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+            agent_env={**SWE_BENCH_PRO_AGENT_ENV, **(agent_env or {})},
+            swe_bench_pro_history_cut=history_cut,
+            agent_no_network=agent_no_network,
+            allow_agent_endpoint=agent_no_network,
+            score_requested_tasks=True,
+            audit_solves=audit_solves,
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
     )
 
 
@@ -1268,6 +1546,68 @@ def _qb2_swe_bench_verified_task(
                             **sampling.openai_kwargs(),
                         }
                     }
+                },
+            },
+            task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+        ),
+        limit_samples_map={
+            EvalLimitMode.SMOKE_TEST: smoke_test_limit,
+            EvalLimitMode.CI_NIGHTLY: len(subset),
+        },
+    )
+
+
+def _qb2_deepswe_task(
+    *,
+    sampling: _QB2Sampling,
+    task_subset,
+    min_solved: int,
+    max_tokens: int = 64 * 1024,
+    agent_version: str = "2.4.6",
+    llm_timeout_sec: int = 3 * 60 * 60,
+    n_concurrent_trials: int = 6,
+    smoke_test_limit: int = 1,
+) -> EvalTask:
+    """DeepSWE v1.1 with mini-swe-agent, one attempt per task, the subset in every mode.
+
+    The checkout is datacurve-ai/deep-swe at DEEPSWE_COMMIT (llm_module/agentic/deepswe.py).
+    Each task keeps its own limits (3 h for the agent, no network but the server); no step
+    limit, so the wall time is the only limit. ``min_solved`` of the subset is the ci-nightly
+    gate. ``max_tokens`` is the per-call output cap; ``llm_timeout_sec`` the per-call timeout.
+    """
+    subset = list(task_subset)
+    return EvalTask(
+        task_name="deepswe",
+        workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+        score=_qb2_solved_score(n_tasks=len(subset), min_solved=min_solved),
+        agentic_eval_config=HarborEvalConfig(
+            # Checked out from datacurve-ai/deep-swe at v1.1; not a registry dataset.
+            dataset="datacurve/deep-swe",
+            agent="mini-swe-agent",
+            # Tasks block agent egress; let the agent reach the server.
+            allow_agent_endpoint=True,
+            # Agent-side test runs and the grader both run jest/vitest.
+            environment_env=dict(DEEPSWE_TEST_WORKER_ENV),
+            verifier_env=dict(DEEPSWE_TEST_WORKER_ENV),
+            n_concurrent_trials=n_concurrent_trials,
+            n_attempts=1,
+            n_tasks=len(subset),
+            task_names=list(subset),
+            # None keeps each task's own 3 h agent timeout.
+            agent_timeout_sec=None,
+            llm_timeout_sec=llm_timeout_sec,
+            agent_kwargs={
+                "version": agent_version,
+                "max_tokens": max_tokens,
+                "config": {
+                    "agent": {"step_limit": 0},
+                    "model": {
+                        "model_kwargs": {
+                            "temperature": sampling.temperature,
+                            **sampling.openai_kwargs(),
+                            "timeout": llm_timeout_sec,
+                        }
+                    },
                 },
             },
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
@@ -15029,8 +15369,9 @@ _eval_config_list = [
     ),
     # thinkingmachines/Inkling-2-Mini (inkling2-mini-qb2, the repo's only profile; the Astra re-bring-up):
     # GPQA Diamond plus the QB2 five-task Terminal-Bench 2.1 and SWE-bench Verified subsets (>= 1/5 each).
-    # The bring-up's evaluation sampling: temperature 1.0, top_p 1, top_k unset (sampled on device),
-    # reasoning_effort "high" = 0.9, the chat template's default, so no effort is sent.
+    # The bring-up's evaluation sampling: temperature 1.0, top_p 1, top_k off (sampled on device),
+    # reasoning_effort "high" = 0.9, the chat template's default, so no effort is sent. GPQA sends top_k 0
+    # (off) as the bring-up's GPQA run did: without it lm-eval's r1_gpqa_diamond task default top_k 40 goes out.
     EvalConfig(
         hf_model_repo="thinkingmachines/Inkling-2-Mini",
         tasks=[
@@ -15076,6 +15417,7 @@ _eval_config_list = [
                     "do_sample": "true",
                     "temperature": 1.0,
                     "top_p": 1.0,
+                    "top_k": 0,
                 },
                 # ci-nightly: the first 40 questions; all 198 without a limit mode.
                 limit_samples_map={
@@ -15093,6 +15435,165 @@ _eval_config_list = [
             _qb2_swe_bench_verified_task(
                 sampling=_QB2Sampling(temperature=1.0, top_p=1.0),
                 max_tokens=8 * 1024,
+            ),
+        ],
+    ),
+    # mistralai/NemoChonk-Nano-95B-A7B-Preview (nemochonk-nano-qb2): GPQA Diamond plus the five-task
+    # Terminal-Bench 2.1 and SWE-bench Verified subsets of the QB2 agentic-models configs, each gated at 1 of 5 in
+    # CI. The server defaults to direct answers; every task asks for Max reasoning as the bring-up did. The
+    # checkpoint ships only the Tekken tokenizer (no Hugging Face tokenizer files), so lm-eval runs without a
+    # client tokenizer (chat requests are not tokenized client side).
+    EvalConfig(
+        hf_model_repo="mistralai/NemoChonk-Nano-95B-A7B-Preview",
+        tasks=[
+            EvalTask(
+                # The bring-up's GPQA Diamond setting (182/198 = 91.9, job 1797718656-3ec97591e2): reasoning_effort
+                # max, temperature 1.0, top_p 1.0, min_p 0.005 (server default), one zero-shot request per question.
+                # max_gen_toks is the shipped 73728 context minus 2K for the prompt and chat template.
+                task_name="r1_gpqa_diamond",
+                tokenizer_backend="none",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # No card score for GPQA Diamond: no published or GPU reference (as the QB2 subset scores);
+                    # the full set is reported ungraded.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order) against the local
+                    # QB2 result on exactly those questions under this task's token cap: 74/80 at the bring-up's
+                    # 122880-token cap, of which 3 correct answers (rows 8, 15, 48: 79.9K-96.0K tokens) cannot
+                    # finish within 71680, so 71/80. Tolerance 0.10 keeps P(fail) at 0.3% for a binomial at that
+                    # rate (agentic-models nemochonk_nano_95b_a7b_preview provenance/gpqa_diamond_198.json).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=88.75,
+                            ref="local QB2 GPQA on the first 80 questions: 71/80 within 71680 tokens (74/80 uncapped; 1 run, job 1797718656-3ec97591e2, m1 2026-12-20); needs 63/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 73728,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": "max",
+                    "max_gen_toks": 71680,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                    # top_k off, as the bring-up sent none: without it lm-eval's task default top_k 40 goes out.
+                    "top_k": 0,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The five-task Terminal-Bench 2.1 and SWE-bench Verified QB2 subsets in every mode, each gated at 1
+            # of 5 in ci-nightly, with Max reasoning (the bring-up's agentic setting). Budgets fit the 73728
+            # context; 16384 output tokens per mini-swe-agent step as in the bring-up's SWE-bench run.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_NEMOCHONK_AGENTIC_SAMPLING,
+                max_input_tokens=56 * 1024,
+                max_output_tokens=16 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(
+                sampling=_NEMOCHONK_AGENTIC_SAMPLING,
+                max_tokens=16 * 1024,
+            ),
+        ],
+    ),
+    # meta-models/Muse-Glimmer-1.5-30B (muse-glimmer15-30b-qb2, the repo's only profile): GPQA Diamond plus the
+    # bring-up's own agentic gates: DeepSWE v1.1, its 20 tasks, >= 11 solved, and Terminal-Bench 2.1, its 10
+    # tasks, >= 3 solved (the gate counts the audited number, see the PR). The bring-up's evaluation
+    # settings: card sampling (temperature 1.0, top_p 0.95, top_k 64, sampled on device), reasoning effort xhigh
+    # (the served template's default; GPQA sends it explicitly, as the bring-up did).
+    EvalConfig(
+        hf_model_repo="meta-models/Muse-Glimmer-1.5-30B",
+        tasks=[
+            EvalTask(
+                # Up to 120000 generated tokens per question within a 131072-token request, as in the
+                # bring-up's GPQA run (its longest reply: 74208 tokens, none capped).
+                task_name="r1_gpqa_diamond",
+                capture_reasoning=True,
+                score=EvalTaskScore(
+                    # The card publishes no GPQA Diamond score and there is no GPU reference: the full
+                    # set is reported ungraded.
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 80 questions (lm-eval --limit, dataset order) against the
+                    # local QB2 result on exactly those questions; tolerance 0.10 needs 66/80, P(fail)
+                    # 0.1% for a binomial at 74/80. The full 198 run scored 178/198 (89.9%).
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=92.5,
+                            ref="local QB2 GPQA on the first 80 questions: 74/80 (full 198 run 178/198, bring-up build b15 534fa47e450, m2 2026-12-27); needs 66/80",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                max_concurrent=16,
+                use_chat_api=True,
+                model_kwargs={
+                    "max_length": 131072,
+                    "timeout": 14400,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "reasoning_effort": "xhigh",
+                    "max_gen_toks": 120000,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 64,
+                },
+                # ci-nightly: the first 80 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 80,
+                    EvalLimitMode.SMOKE_TEST: 2,
+                },
+            ),
+            # The bring-up's agent settings: 65536 output tokens and up to 3 h per call; Terminal-Bench inputs up
+            # to the served 1048576 context less that output, terminus-2 with interleaved thinking and at most 250
+            # turns, 2 h per task (no drawn task's own limit is longer), 4 at a time; DeepSWE with mini-swe-agent
+            # 2.4.6, no step limit, each task's own 3 h, 6 at a time.
+            # Gates: CI grades the verifier's raw solve count against min_solved (3 of 10, 11 of 20). The release
+            # gate counts audited solves, and that audit is manual, not graded by CI: after each full release run
+            # the release driver reads every solved trial and does not count one that reached the answer through
+            # its environment (git history, solution or test files, network). The audited counts are in this
+            # model's TTI PR (#5824); a release passes only when they meet the same gates.
+            _MUSE_GLIMMER15_TERMINAL_BENCH_2_1_TASK,
+            _qb2_deepswe_task(
+                sampling=_MUSE_GLIMMER15_CARD_SAMPLING,
+                task_subset=_MUSE_GLIMMER15_DEEPSWE_TASKS,
+                min_solved=11,
+                max_tokens=64 * 1024,
             ),
         ],
     ),
@@ -17124,6 +17625,217 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
         tasks=list(_eval_config_map["zai-org/GLM-5.3-Flash"].tasks)
         + [_GLM53_MMMU_TASK],
     ),
+    # glm53-flash-gpu: the GPU reference spec (8xH200 vLLM, 1M context). GPQA Diamond,
+    # Terminal-Bench 2.1 and tau3 banking as GLM-5.3 runs them, with the model card's sampling
+    # (temperature 1.0, top_p 0.95) and no device top_k, plus AutomationBench. GPU references:
+    # 8xH200 vLLM (#5781). The super_cluster (blaze) spec uses the same tasks at 9 concurrent.
+    "glm53-flash-gpu": EvalConfig(
+        hf_model_repo="zai-org/GLM-5.3-Flash",
+        tasks=[
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref="https://huggingface.co/zai-org/GLM-5.3-Flash",
+                    gpu_reference_score=89.39,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5781#issuecomment-7864591795",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["exact_match,none"],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                max_concurrent=32,
+                model_kwargs={
+                    "max_length": 1048576,
+                    "timeout": 7200,
+                },
+                # The card's maximum generation length (its HLE footnote).
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 163840,
+                    # The EOS; Dynamo (super_cluster) rejects the stop: [] an
+                    # empty until sends.
+                    "until": ["<|endoftext|>"],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                },
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 0.05,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+                device_overrides={"SUPER_CLUSTER": {"max_concurrent": 9}},
+            ),
+            EvalTask(
+                task_name="terminal_bench_2_1",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # Model card: Claude Code 2.1.207 (temperature 1.0, top_p 1,
+                    # 64K new tokens, 6 h), not the terminus-2 harness below.
+                    published_score=84.3,
+                    published_score_ref="https://huggingface.co/zai-org/GLM-5.3-Flash",
+                    gpu_reference_score=78.41,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5781#issuecomment-7864594159",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="terminal-bench/terminal-bench-2-1",
+                    agent="terminus-2",
+                    # Below Docker's ~30 default network pools (one per trial);
+                    # at 32 the extra trials could not create theirs.
+                    n_concurrent_trials=28,
+                    n_attempts=1,
+                    n_tasks=89,
+                    agent_timeout_sec=2 * 60 * 60,
+                    agent_kwargs={
+                        "parser_name": "json",
+                        "temperature": 1.0,
+                        "model_info": {
+                            # input + output = the 1M context
+                            "max_input_tokens": 960 * 1024,
+                            "max_output_tokens": 64 * 1024,
+                        },
+                        "llm_kwargs": {
+                            "top_p": 0.95,
+                            "max_tokens": 64 * 1024,
+                            "timeout": 60 * 60,
+                        },
+                    },
+                    task_names_map={
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "terminal-bench/break-filter-js-from-html",
+                            "terminal-bench/cobol-modernization",
+                            "terminal-bench/compile-compcert",
+                            "terminal-bench/feal-differential-cryptanalysis",
+                            "terminal-bench/qemu-startup",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                },
+            ),
+            EvalTask(
+                task_name="automation_bench",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    # The model card reports AutomationBench v1.0.6 (with the
+                    # null-type fix of its PR #13); no number recorded here yet.
+                    published_score=None,
+                    published_score_ref="https://huggingface.co/zai-org/GLM-5.3-Flash",
+                    gpu_reference_score=46.17,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5781#issuecomment-7864597456",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                ),
+                agentic_eval_config=AutomationBenchEvalConfig(
+                    domains=list(AUTOMATION_BENCH_DOMAINS),
+                    toolset="api",
+                    max_steps=50,
+                    # One in-flight request per task.
+                    n_concurrent_trials=32,
+                    agent_kwargs={
+                        "extra_body": {"temperature": 1.0, "top_p": 0.95},
+                    },
+                    task_names_map={
+                        # The first two tasks of each scored domain.
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "sales.multi_hop_lookup",
+                            "sales.negative_selection",
+                            "marketing.social_engagement_response",
+                            "marketing.lead_enrichment",
+                            "operations.asana_fire_drill",
+                            "operations.trello_basecamp_compliance",
+                            "support.zendesk_sf_case_sync",
+                            "support.helpscout_jira_bugs",
+                            "finance.invoice_email_extract",
+                            "finance.expense_anomaly_detection",
+                            "hr.offboarding_automation",
+                            "hr.training_compliance",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 5,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                },
+            ),
+            EvalTask(
+                task_name="tau3_bench_banking",
+                workflow_venv_type=WorkflowVenvType.EVALS_AGENTIC,
+                score=EvalTaskScore(
+                    published_score=None,
+                    published_score_ref=None,
+                    gpu_reference_score=37.11,
+                    gpu_reference_score_ref="https://github.com/tenstorrent/tt-inference-server/issues/5781#issuecomment-7864595835",
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": ["accuracy"],
+                        "unit": "percent",
+                    },
+                    tolerance=0.10,
+                ),
+                agentic_eval_config=TerminalBenchEvalConfig(
+                    dataset="sierra-research/tau3-bench",
+                    agent="tau3_llm_agent",
+                    agent_import_path="adapters.tau3-bench.tau3_llm_agent:Tau3LLMAgent",
+                    task_names=["sierra-research/tau3-bench__tau3-banking_knowledge-*"],
+                    # A single served instance is shared by the agent,
+                    # the simulated user, and the Natural Language verifier.
+                    n_concurrent_trials=14,
+                    n_attempts=1,
+                    n_tasks=97,
+                    override_cpus=4,
+                    override_memory_mb=8 * 1024,
+                    agent_timeout_sec=3600,
+                    agent_kwargs={
+                        "tau2_trial_index": 0,
+                        "temperature": 1.0,
+                        "max_steps": 200,
+                        "tool_timeout_sec": 900,
+                        "read_timeout_sec": 120,
+                    },
+                    # Passed to the Harbor container verbatim: literal values only
+                    # (see the GLM-5.3 tau3 task).
+                    environment_env={
+                        "TAU2_USER_MODEL": "openai/zai-org/GLM-5.3-Flash",
+                    },
+                    verifier_env={
+                        "TAU2_NL_ASSERTIONS_MODEL": "openai/zai-org/GLM-5.3-Flash",
+                    },
+                    task_names_map={
+                        EvalLimitMode.CI_NIGHTLY: [
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-031",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-032",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-052",
+                            "sierra-research/tau3-bench__tau3-banking_knowledge-task-002",
+                        ],
+                    },
+                ),
+                limit_samples_map={
+                    EvalLimitMode.SMOKE_TEST: 3,
+                },
+                device_overrides={
+                    "SUPER_CLUSTER": {"agentic_eval_config": {"n_concurrent_trials": 9}}
+                },
+            ),
+        ],
+    ),
     # gemma4_12b_qb2: the shared gemma-4-12B-it lm-eval tasks (their GPQA / LiveCodeBench
     # gates for this profile come from its catalog eval_task_score_overrides), with the QB2
     # five-task agentic subsets in place of the shared 24-task Terminal-Bench 2 wave.
@@ -17304,6 +18016,104 @@ EVAL_CONFIG_VARIANTS: Dict[str, EvalConfig] = {
                 max_output_tokens=80 * 1024,
             ),
             _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # qwen4_35b_a3b_p300 (agentic-models qwen4_35b_a3b_p300, one p300 card, TP2): GPQA Diamond with the
+    # bring-up's protocol and this profile's own ci-nightly bar, plus the QB2 five-task Terminal-Bench 2.1
+    # and SWE-bench Verified subsets. A variant so that any shared Qwen/Qwen4-35B-A3B config stays the
+    # other profiles'.
+    "qwen4-35b-a3b-p300": EvalConfig(
+        hf_model_repo="Qwen/Qwen4-35B-A3B",
+        tasks=[
+            # The bring-up's GPQA Diamond setting: thinking on at the server default (reasoning_effort
+            # high, as the bring-up sent it), the card's sampling (T 1.0, top_p 0.95, top_k 20), 32 at
+            # once, no output cap short of the context: max_gen_toks is the 262144 context minus ~2K for
+            # the prompt and chat template.
+            EvalTask(
+                task_name="r1_gpqa_diamond",
+                score=EvalTaskScore(
+                    # Without a limit mode: graded against the card at 0.95 x card.
+                    published_score=86.9,
+                    published_score_ref="https://huggingface.co/Qwen/Qwen4-35B-A3B (Benchmark Results image, GPQA panel)",
+                    gpu_reference_score=None,
+                    gpu_reference_score_ref=None,
+                    # ci-nightly runs the first 40 questions (lm-eval --limit, dataset order) against the
+                    # bring-up's accuracy on exactly those questions; tolerance 0.10 keeps P(fail) under 5%
+                    # for a binomial at that rate (0.9% at 37/40). 40, not 80: one of the first 40 took 98 min.
+                    mode_reference_scores={
+                        EvalLimitMode.CI_NIGHTLY: ModeReferenceScore(
+                            score=92.5,
+                            ref="local p300 GPQA on the first 40 questions: 37/40 (bring-up gpqa198_release, release root bcf9a1605a2 = the packaged model code 609810346f9, 2026-12-20, full set 176/198); needs 33/40",
+                            tolerance=0.10,
+                        ),
+                    },
+                    score_func=score_task_single_key,
+                    score_func_kwargs={
+                        "result_keys": [
+                            "exact_match,none",
+                        ],
+                        "unit": "percent",
+                    },
+                ),
+                workflow_venv_type=WorkflowVenvType.EVALS_COMMON,
+                use_chat_api=True,
+                # The checkpoint's tokenizer is remote code the eval venv cannot load; chat requests need none.
+                tokenizer_backend="None",
+                model_kwargs={
+                    "max_length": 262144,
+                    "timeout": 4 * 60 * 60,
+                },
+                gen_kwargs={
+                    "stream": "false",
+                    "max_gen_toks": 254 * 1024,
+                    "until": [],
+                    "do_sample": "true",
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                },
+                # ci-nightly: the first 40 questions; all 198 without a limit mode.
+                limit_samples_map={
+                    EvalLimitMode.CI_NIGHTLY: 40,
+                    EvalLimitMode.SMOKE_TEST: 0.01,
+                },
+            ),
+            # The Qwen3.6 model-card Terminal-Bench harness (the same card sampling); thinking on per
+            # request (enable_thinking true = reasoning_effort high in this chat template).
+            _qb2_terminal_bench_2_1_task(
+                sampling=_QWEN36_CARD_SAMPLING,
+                max_input_tokens=256 * 1024,
+                max_output_tokens=80 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_QWEN36_CARD_SAMPLING),
+        ],
+    ),
+    # gemma4_12b_p150 (agentic-models gemma_4_12b_it_p150, one Blackhole chip): GPQA Diamond in
+    # full against the A100 same-protocol reference, plus the QB2 five-task Terminal-Bench 2.1
+    # and SWE-bench Verified subsets. The tt_transformers and gemma4_12b_qb2 profiles keep
+    # their own configs.
+    "gemma4-12b-p150": EvalConfig(
+        hf_model_repo="google/gemma-4-12B-it",
+        tasks=[
+            # The shared google/gemma-4-12B-it GPQA task (all 198 questions, thinking on,
+            # T 1.0 / top-k 20 / top-p 0.95, 124K output cap, A100 reference 74.24), so the
+            # two profiles are graded alike. Owner decision of 2026-12-22: the earlier first-40
+            # ci-nightly bar passed a port that is right 50% of the time about 32% of the time.
+            # Only override: 16 concurrent requests = the server's max_num_seqs; more would
+            # only queue inside the 4 h timeout.
+            replace(task, max_concurrent=16)
+            for task in _eval_config_map["google/gemma-4-12B-it"].tasks
+            if task.task_name == "r1_gpqa_diamond"
+        ]
+        + [
+            # The QB2 five-task subsets with the card sampling (thinking on), 96K input /
+            # 32K output as the gemma4-12b-qb2 profile.
+            _qb2_terminal_bench_2_1_task(
+                sampling=_GEMMA4_CARD_SAMPLING,
+                max_input_tokens=96 * 1024,
+                max_output_tokens=32 * 1024,
+            ),
+            _qb2_swe_bench_verified_task(sampling=_GEMMA4_CARD_SAMPLING),
         ],
     ),
 }

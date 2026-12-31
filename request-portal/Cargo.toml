@@ -8,7 +8,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
-description = "Durable request queue in front of inference servers: a sender that looks like an inference server and parks every request in Redpanda/Kafka, and a processor that executes the queued requests"
+description = "Durable request queue in front of inference servers: a sender that looks like an inference server and parks every request in RabbitMQ, and a processor that executes the queued requests"
 publish = false
 
 [lib]
@@ -21,8 +21,6 @@ path = "src/main.rs"
 
 [features]
 default = ["tls", "mimalloc"]
-# https:// inference servers (rustls, no OpenSSL). Kafka TLS/SASL is separate:
-# librdkafka always carries its own statically linked OpenSSL.
 tls = ["dep:hyper-rustls", "dep:rustls"]
 # Global allocator tuned for many small, short-lived allocations across threads.
 mimalloc = ["dep:mimalloc"]
@@ -51,15 +49,6 @@ hyper-util = { version = "0.1", features = [
     "http2",
 ] }
 prometheus = { version = "0.14", default-features = false }
-# librdkafka is built from source and linked statically (SSL, zlib, zstd
-# included), so the runtime image needs nothing but libc.
-rdkafka = { version = "0.40", default-features = false, features = [
-    "tokio",
-    "cmake-build",
-    "libz-static",
-    "zstd",
-    "ssl-vendored",
-] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

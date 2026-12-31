@@ -22,11 +22,7 @@ fn run(config: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
 /// deployment, plus the ones that are written into the file.
 const WITH_SECRETS: &str = "
 version: 1
-kafka:
-  brokers: 'kafka:9092'
-  extra:
-    ssl.key.password: ${KAFKA_KEY_PASSWORD}
-    fetch.max.bytes: '1048576'
+rabbitmq: { url_env: AMQP_TEST, exchange: test }
 topics:
   image: { upstream: media }
 routes:
@@ -39,8 +35,7 @@ upstreams:
     headers: { authorization: 'Bearer ${MEDIA_API_KEY}' }
 ";
 
-const SECRETS: [(&str, &str); 4] = [
-    ("KAFKA_KEY_PASSWORD", "kafka-key-pass-123"),
+const SECRETS: [(&str, &str); 3] = [
     ("PREMIUM_TOKEN", "premium-token-456"),
     ("MEDIA_PASSWORD", "media-pass-789"),
     ("MEDIA_API_KEY", "sk-live-abc"),
@@ -61,7 +56,7 @@ fn check_never_prints_a_credential_with_or_without_print() {
         if args.contains(&"--print") {
             assert!(text.contains("media:8000/base"), "the host is still shown");
             assert!(
-                text.contains("fetch.max.bytes"),
+                text.contains("url_env: AMQP_TEST"),
                 "and so are plain settings"
             );
         }
@@ -73,16 +68,16 @@ fn check_print_shows_what_a_variable_expanded_to_when_it_is_not_a_secret() {
     let out = run(
         "
 version: 1
-kafka: { brokers: '${BROKERS}' }
+rabbitmq: { url_env: AMQP_TEST, exchange: '${EXCHANGE}' }
 topics: { image: { upstream: media } }
 routes: [ { topic: image } ]
 upstreams: { media: { url: 'http://media:8000' } }
 ",
         &["check", "--print"],
-        &[("BROKERS", "redpanda-0:9092")],
+        &[("EXCHANGE", "portal-test")],
     );
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("brokers: redpanda-0:9092"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("exchange: portal-test"));
 }
 
 #[test]

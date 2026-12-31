@@ -1,6 +1,11 @@
 # RabbitMQ for Request Portal
 
-Use [config/rabbitmq.yml](config/rabbitmq.yml) on every component. Choose one transport per deployment. Drain the old Kafka deployment separately before cutover. Use a fresh vhost and journal directory. A Kafka topic name can be reused as an exact routing key. No data, ACLs, offsets or certificates migrate automatically.
+Use [config/request-portal.yml](config/request-portal.yml) for image and video routes
+or [config/rabbitmq.yml](config/rabbitmq.yml) for the video-only mTLS example.
+This release requires RabbitMQ. Drain the previous deployment before cutover.
+Use a fresh vhost and journal directory. Existing Kafka records, offsets, ACLs
+and credentials do not migrate. Remove the old broker and partition settings
+from configuration files. Unknown settings are rejected at startup.
 
 ## Provisioning
 
@@ -97,8 +102,7 @@ threshold cannot guarantee idle hardware.
 Task queues have no prefetch or registered push consumer. A zero subscription
 count in `topics list` is expected. Distribution depends on which processor
 pulls first. Replies, job broadcasts and the DLQ replay worker retain push
-subscriptions. Kafka configurations continue rotating servers unless the
-threshold is explicitly set.
+subscriptions.
 
 ### Validation
 
@@ -112,7 +116,13 @@ Every pull adds a broker round trip and idle backoff can increase latency.
 ## Delivery
 
 * A durable direct exchange routes persistent tasks and plain JSON dead letters to same-named quorum queues. The processor explicitly publishes terminal metadata after its HTTP retry budget. Do not configure a broker dead-letter exchange forwarding raw requests to this queue. Set `rabbitmq.max_message_size` (default 16 MiB) no higher than the broker's `max_message_size` on every node. The limit applies to the entire encoded message, including framing. To carry larger media, raise both limits and check the HTTP body limits. Oversized submissions fail with 413 and oversized completions use a small 502 response. Configure storage alarms and reject-publish overflow. Provisioning sets x-delivery-limit to -1 to avoid losing tasks on repeated restarts. Monitor poison messages.
-* Consumers on each durable queue compete regardless of Kafka group settings. Kafka partition, retention and replication settings do not provision RabbitMQ policies. Each sender binds an exclusive queue to `<completions>:<sender-instance>` (for example `request-portal.completions:sender-1`). Use unique live sender IDs and keep the combined key within 255 bytes. RabbitMQ requests omit `tt-reply-partition`. The processor routes by `tt-reply-to` and the sender correlates by request UUID. Only Kafka uses `sender.reply_partition` and `completions.partitions`. Drain outstanding requests and upgrade senders and processors together when switching from partition-based bindings. Job broadcasts bind one exclusive queue per subscriber. These transient messages can disappear when listeners leave. The wire format for non-DLQ messages is a four-byte big-endian metadata length, JSON array of key bytes, ordered header pairs and timestamp, then binary body.
+* Workers compete on each durable queue. Each sender binds an exclusive queue to
+  `<completions>:<sender-instance>`. Use unique live IDs and keep the combined
+  key within 255 bytes. The processor routes by `tt-reply-to` and the sender
+  correlates by request UUID. Each job subscriber binds a separate exclusive
+  queue. Transient messages can disappear when listeners leave.
+* Non-DLQ messages carry a four-byte big-endian metadata length, a JSON array
+  of key bytes, ordered header pairs and timestamp, then the binary body.
 * Wait for publisher confirms and reject returned mandatory publications. Acknowledge each source delivery separately after terminal processing. Connection loss requires supervised restart. Delivery tags are channel-scoped. Only request UUIDs identify failures across restarts. A crash between confirmation and journal commit can repeat the same dead letter. Deduplicate by request UUID. No exactly-once execution guarantee.
 * Follow [journal storage requirements](RETRY_JOURNAL.md). Each confirmed failure also has an atomic UUID.letter metadata index for non-consuming inspection. Keep index and journal records until all corresponding redelivery and recovery windows have closed. Queue acknowledgement removes the original payload.
 

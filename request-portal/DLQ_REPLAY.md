@@ -37,7 +37,7 @@ processor:
   retry_journal_dir: /shared/private/portal-retry
 dlq_replay:
   enabled: false
-  payload_dir: /shared/private/replay-payloads  # RabbitMQ only, omit for Kafka
+  payload_dir: /shared/private/replay-payloads
   idempotent_paths: [/v1/generations/example/deduplicated]
   initial_backoff: 30s
   max_backoff: 5m
@@ -49,12 +49,9 @@ dlq_replay:
 
 The path list authorizes manual replay and recording of eligible failures.
 The switch enables the separate worker command. Running the processor never
-starts a worker. For Kafka use an idempotent producer with all acknowledgements.
-Restrict task and DLQ writes to trusted services. For Kafka grant the operator read access
-to retained requests, metadata and watermarks, and task produce access only
-where replay is authorized. The Kafka worker additionally needs group access.
-Protect the admin endpoint and configuration. Use the existing TLS/SASL
-settings and current processor credentials. Replay cannot reauthenticate the
+starts a worker. Restrict task and DLQ writes to trusted services.
+Protect the admin endpoint and configuration. Use AMQPS and current
+processor credentials. Replay cannot reauthenticate the
 original caller. Use service-owned inputs and isolate tenant namespaces.
 
 ## RabbitMQ recovery
@@ -74,7 +71,7 @@ private UUID.request file for each eligible failure before publishing the
 dead letter. It contains the validated request including the prompt. The
 separate journal binds its SHA-256 digest to the failed UUID and source
 routing key. The DLQ contains only metadata and uses the UUID as message ID.
-Channel delivery tags never serve as offsets. With no paths enrolled the
+Channel delivery tags are transient. With no paths enrolled the
 processor saves no replay payloads. Older failures cannot be backfilled.
 
 Provision payload_dir as a separate 0700 directory on encrypted shared
@@ -108,9 +105,7 @@ request-portal dlq replay --id "$ID"
 request-portal dlq inspect --id "$ID"
 ```
 
-Each subcommand also accepts `-c FILE`. For Kafka, list streams retained metadata from a
-snapshot of the single DLQ partition. Manual selection scans that log without
-joining a group or committing offsets. Dry-run checks the current state and
+Each subcommand also accepts `-c FILE`. Dry-run checks the current state and
 source without reserving a successor, writing journal state or publishing.
 It cannot predict subsequent retention, authorization or broker failures.
 
@@ -143,32 +138,20 @@ Synchronous results and callbacks to the original client are outside this flow.
   Accept, Accept-Encoding, User-Agent and X-Request-ID are rejected. This
   excludes Authorization, Cookie and API keys. Never put credentials in request
   bodies or the allowed headers. The worker does not resolve expired input URLs.
-* The Kafka reader manually assigns the configured source topic, partition and
-  offset. It checks the record key, envelope UUID, timestamp, deadline and
-  replay marker. Missing offsets return `source_missing`. A different ID,
-  malformed envelope or inconsistent source returns `source_mismatch`.
-  There is no offset reset, payload reconstruction or fallback to a newer record.
+* Check the private copy against the digest, UUID, source queue, timestamp,
+  deadline and replay marker. Reject missing or mismatched copies.
 * The original absolute request deadline and root age bound all cycles. A
   replay never extends either. With the sample five-minute sender timeout,
   that deadline normally wins over the thirty-minute age limit. Manual replay
   skips the worker's backoff, so observe the upstream's recovery guidance.
-* On Kafka keep task records uncompacted and available through the recovery window.
-  The supplied one-hour task retention and 24-hour DLQ retention differ.
-  Monitor actual low watermarks, including size-based eviction. Keep journal
-  entries and upstream deduplication records beyond all possible redelivery
-  and recovery windows. Never reset these files or recreate a topic in place.
-  The design trusts Kafka record immutability and access controls. Each
-  successor republishes the request on its original protected task topic,
-  starting a new retention interval for that copy. No extra payload store
-  is required inside this window. Longer recovery would require separately
-  authorized encrypted storage, retention rules and a new deadline policy.
+* Retain the journal and upstream deduplication records beyond the maximum
+  redelivery and recovery window. Never reset them during recovery.
 
 ## Worker and failure windows
 
 Set `dlq_replay.enabled: true` and run `request-portal dlq worker -c FILE`.
-RabbitMQ workers acknowledge deliveries individually after handling. On Kafka the dedicated group is `<processor.consumer_group>.dlq-replay.<dead_letter_topic>`.
-A single partition has one active group owner. Additional instances provide
-failover. Delayed records wait outside the concurrency limit. The worker
+Workers compete for DLQ deliveries and acknowledge each one independently.
+Delayed records wait outside the concurrency limit. The worker
 bounds outstanding metadata to 1,024 records. Backoff for cycle n starts
 from the persisted failure time and is the smaller of `initial_backoff * 2^n`
 and `max_backoff`, capped at expiry. The first failure has n = 0.
@@ -194,11 +177,10 @@ and `max_backoff`, capped at expiry. The first failure has n = 0.
    three replays the limit is 40. Broker retries reuse the same identity.
    Ineligible records, expired work, missing sources and exhausted chains are
    acknowledged as terminal skips. Infrastructure errors retry with backoff.
-   The Kafka group's contiguous commit watermark waits for earlier unfinished records.
-5. Disconnects and rebalances can redeliver work. The journal lock and stable reservations
+5. Disconnects can redeliver work. The journal lock and stable reservations
    coordinate old and new workers. SIGTERM or Ctrl-C stops intake, drains
    for `processor.graceful_shutdown`, cancels unfinished tasks and closes
-   the consumer. Uncommitted work can return on the next assignment.
+   the consumer. Unacknowledged work can return on another channel.
 
 ## Monitoring and verification
 
@@ -223,7 +205,7 @@ Run local checks from `request-portal/` with no broker credentials.
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib --test replay --test cli --test memory_budget \
-  --test pipeline --test resilience --test shipped_config
+  --test pipeline --test jobs --test resilience --test shipped_config
 ```
 
 The ignored RabbitMQ test creates unique durable queues and an exchange in a
@@ -237,18 +219,5 @@ URI and PEM paths. Run the following and retire the disposable vhost afterward.
 cargo test --locked --test replay staging_rabbitmq_recovery -- --ignored --exact
 ```
 
-For Kafka staging, use the fixtures from [#5811](https://github.com/tenstorrent/tt-inference-server/pull/5811)
-in a separate checkout. Install its Python dependencies and set its
-`REQUEST_PORTAL_TEST_BROKERS` and TLS variables. The command below only checks
-configuration. Append `--run` only with explicit authorization for a test cluster.
-It provisions temporary topics, runs synthetic manual and worker recovery,
-checks duplicate handling and job retrieval, then requests cleanup.
-
-```sh
-cargo build --locked
-PYTHONPATH=/path/to/5811/request-portal/scripts/staging \
-  python3 scripts/staging_replay.py --binary target/debug/request-portal
-```
-
-Validate real broker rebalances, SIGKILL around publication, cross-host
+Validate real broker failover, SIGKILL around publication, cross-host
 locking and the destination's deduplication contract separately before rollout.

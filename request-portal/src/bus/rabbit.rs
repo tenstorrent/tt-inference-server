@@ -13,8 +13,6 @@ use lapin::{
 };
 use tokio::sync::{Mutex, watch};
 
-pub(crate) const AMQP_DELIVERY: i32 = -1;
-
 pub(super) fn instance_key(topic: &str, instance: &str) -> Result<String, &'static str> {
     let key = format!("{topic}:{instance}");
     if instance.is_empty() || key.len() > 255 {
@@ -33,7 +31,7 @@ pub(super) fn job_key(topic: &str, headers: &Headers) -> Result<String, &'static
 pub struct RabbitBus {
     connection: Connection,
     publisher: Arc<Publisher>,
-    pub(super) fatal: Arc<kafka::Fatal>,
+    pub(super) fatal: Arc<Fatal>,
 }
 struct Publisher {
     channel: Channel,
@@ -54,12 +52,12 @@ struct Subscription {
     intake: Intake,
     ephemeral: bool,
     dlq: bool,
-    fatal: Arc<kafka::Fatal>,
+    fatal: Arc<Fatal>,
 }
 
 impl RabbitBus {
     pub async fn connect(config: &Config) -> anyhow::Result<Arc<Self>> {
-        let r = config.rabbitmq.as_ref().expect("RabbitMQ config");
+        let r = &config.rabbitmq;
         let url = std::env::var(&r.url_env)
             .map_err(|_| anyhow::anyhow!("missing RabbitMQ URL in {}", r.url_env))?;
         anyhow::ensure!(url.starts_with("amqps://"), "RabbitMQ requires amqps://");
@@ -257,25 +255,7 @@ impl Bus for RabbitBus {
     fn producer(&self) -> Arc<dyn Producer> {
         self.publisher.clone()
     }
-    async fn read_at(&self, _: &str, _: i32, _: i64) -> Result<Option<Delivery>, BusError> {
-        Err(BusError::new("RabbitMQ queues have no retained offsets"))
-    }
-    fn retained_log(&self) -> bool {
-        false
-    }
-    async fn probe_dead_letter(
-        &self,
-        _: &OutRecord,
-        _: Option<i64>,
-    ) -> Result<DeadLetterProbe, BusError> {
-        Err(BusError::new("AMQP queues do not support offset probes"))
-    }
-    async fn tasks(
-        &self,
-        topic: &str,
-        _: &str,
-        prefetch: usize,
-    ) -> Result<Arc<dyn Consumer>, BusError> {
+    async fn tasks(&self, topic: &str, prefetch: usize) -> Result<Arc<dyn Consumer>, BusError> {
         self.subscribe(topic, Some(prefetch), None)
             .await
             .map_err(BusError::new)
@@ -299,9 +279,6 @@ impl Bus for RabbitBus {
         self.subscribe(topic, None, Some(&target))
             .await
             .map_err(BusError::new)
-    }
-    async fn partition_count(&self, _: &str) -> Result<usize, BusError> {
-        Err(BusError::new("RabbitMQ does not use partitions"))
     }
     async fn missing_topics(&self, topics: &[String]) -> Result<Vec<String>, BusError> {
         let ch = self
@@ -346,7 +323,7 @@ pub(crate) fn encode(key: &[u8], headers: &Headers, time: i64, body: &[u8]) -> V
     buf.extend_from_slice(body);
     buf
 }
-pub(crate) fn decode(data: Vec<u8>, tag: i64) -> Option<Delivery> {
+pub(crate) fn decode(data: Vec<u8>, tag: u64) -> Option<Delivery> {
     let len = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
     type Meta = (Vec<u8>, Vec<(String, Vec<u8>)>, i64);
     let (key, fields, time): Meta = serde_json::from_slice(data.get(4..4 + len)?).ok()?;
@@ -355,8 +332,7 @@ pub(crate) fn decode(data: Vec<u8>, tag: i64) -> Option<Delivery> {
         headers.push(k, v);
     }
     Some(Delivery {
-        partition: AMQP_DELIVERY,
-        offset: tag,
+        delivery_tag: tag,
         timestamp_ms: Some(time),
         key: Some(key.into()),
         headers,
@@ -487,8 +463,7 @@ impl Consumer for Subscription {
         let tag = msg.delivery_tag;
         if self.dlq {
             return Ok(Some(Delivery {
-                partition: AMQP_DELIVERY,
-                offset: tag as i64,
+                delivery_tag: tag,
                 timestamp_ms: None,
                 key: msg
                     .properties
@@ -499,7 +474,7 @@ impl Consumer for Subscription {
                 payload: msg.data.into(),
             }));
         }
-        if let Some(d) = decode(msg.data, tag as i64) {
+        if let Some(d) = decode(msg.data, tag) {
             return Ok(Some(d));
         }
         if !self.ephemeral
@@ -515,11 +490,11 @@ impl Consumer for Subscription {
             "invalid RabbitMQ record discarded".into(),
         ))
     }
-    async fn ack(&self, _: i32, tag: i64) {
+    async fn ack(&self, tag: u64) {
         if !self.ephemeral
             && self
                 .channel
-                .basic_ack(tag as u64, Default::default())
+                .basic_ack(tag, Default::default())
                 .await
                 .is_err()
         {
@@ -580,6 +555,6 @@ mod tests {
         assert_eq!(d.headers, h);
         assert_eq!(d.payload, &b"\0body"[..]);
         assert_eq!(d.timestamp_ms, Some(123));
-        assert_eq!(d.offset, 42);
+        assert_eq!(d.delivery_tag, 42);
     }
 }

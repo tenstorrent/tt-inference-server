@@ -185,6 +185,22 @@ class GenerationService(BaseJobService):
         output_store.check_settings()
         super().__init__()
 
+    def available_outputs(self, job_id: str, result_path: str) -> list[dict] | None:
+        """A published key survives local loss. An unpublished file is the only copy."""
+        saved = self._job_manager.generation_outputs(job_id)
+        try:
+            outputs = saved if saved is not None else read_manifest(result_path)
+            for output in outputs:
+                if "key" in output and output_store.enabled():
+                    continue
+                if not (Path(result_path) / output["file"]).is_file():
+                    if saved is not None and "key" not in output:
+                        self._job_manager.fail_missing_output(job_id)
+                    return None
+        except FileNotFoundError:
+            return None
+        return outputs
+
     async def submit(self, request: GenerationRequest, model_id: str) -> dict:
         """Validate what the request schema can't, fetch its media, and queue it
         as a job of the model `model_id`.
@@ -558,6 +574,8 @@ class GenerationService(BaseJobService):
                             f"copy: {e}"
                         )
             (directory / MANIFEST).write_text(json.dumps(outputs))
+            if output_store.enabled():
+                self._job_manager.save_generation_outputs(request._task_id, outputs)
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
             raise

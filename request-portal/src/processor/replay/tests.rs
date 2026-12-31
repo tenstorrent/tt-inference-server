@@ -8,8 +8,8 @@ use crate::observability::metrics::Metrics;
 
 const BASE: &str = "
 version: 1
-kafka: { brokers: 'memory:0' }
-topics: { jobs: { upstream: media, partitions: 4 } }
+rabbitmq: {url_env: URL, exchange: test}
+topics: { jobs: { upstream: media } }
 upstreams: { media: { url: 'http://localhost:8000' } }
 processor: { dead_letter_topic: failures, retry_journal_dir: /private/test }
 ";
@@ -55,7 +55,6 @@ fn envelope() -> RequestEnvelope {
         reply: ReplyAddress {
             instance: "original".into(),
             topic: "completions".into(),
-            partition: Some(0),
         },
         headers: vec![(
             http::header::CONTENT_TYPE,
@@ -70,9 +69,7 @@ fn failure(id: Uuid) -> Failure {
         letter: Letter {
             id,
             source_topic: "jobs".into(),
-            source_kind: None,
-            partition: Some(0),
-            offset: Some(0),
+            source_kind: "rabbitmq".into(),
             reason: "connect_error".into(),
             status: 502,
             attempts: 2,
@@ -122,7 +119,12 @@ fn reject_ambiguous_failures_non_idempotent_and_credential_bearing_requests() {
 }
 
 fn service(dir: &Path, bus: &MemoryBus) -> Replay {
-    let mut cfg = config("dlq_replay: {enabled: true, idempotent_paths: [/demo]}").unwrap();
+    let mut cfg = config(
+        "dlq_replay: {enabled: true, payload_dir: /private/payloads, idempotent_paths: [/demo]}",
+    )
+    .unwrap();
+    cfg.dlq_replay.payload_dir = Some(dir.join("payloads"));
+    std::fs::create_dir_all(dir.join("payloads")).unwrap();
     cfg.processor.retry_journal_dir = Some(dir.into());
     Replay::new(cfg, Arc::new(bus.clone()), &Metrics::new("test"))
 }
@@ -130,7 +132,7 @@ fn service(dir: &Path, bus: &MemoryBus) -> Replay {
 #[tokio::test]
 async fn missing_mismatched_expired_and_successful_are_terminal() {
     let dir = tempfile::tempdir().unwrap();
-    let bus = MemoryBus::new("completions", 1);
+    let bus = MemoryBus::new("completions");
     let a = service(dir.path(), &bus);
     let mut env = envelope();
     let mut f = failure(env.id);
@@ -141,7 +143,7 @@ async fn missing_mismatched_expired_and_successful_are_terminal() {
         a.replay(&f.letter, false).await.unwrap(),
         Decision::SourceMissing
     );
-    for (offset, reason) in [
+    for (case, reason) in [
         Decision::SourceMismatch,
         Decision::Expired,
         Decision::Expired,
@@ -151,21 +153,27 @@ async fn missing_mismatched_expired_and_successful_are_terminal() {
     .enumerate()
     {
         let mut source = env.clone();
-        if offset == 0 {
+        if case == 0 {
             source.id = Uuid::now_v7();
         }
-        if offset == 1 {
+        if case == 1 {
             source.deadline_ms = now_ms() - 1;
         }
-        if offset == 2 {
+        if case == 2 {
             f.chain.created_ms -= 3600000;
         }
         f.chain.deadline_ms = source.deadline_ms;
-        let mut rec = source.into_record("jobs".into(), f.chain.created_ms);
-        rec.partition = Some(0);
-        bus.producer().send(rec).await.unwrap();
-        f.letter.offset = Some(offset as i64);
-        j.save(if offset == 3 {
+        let rec = source.into_record("jobs".into(), f.chain.created_ms);
+        let data = rabbit::encode(&rec.key, &rec.headers, rec.timestamp_ms, &rec.payload);
+        f.digest = Some(Sha256::digest(&data).into());
+        std::fs::write(
+            dir.path()
+                .join("payloads")
+                .join(format!("{}.request", env.id)),
+            data,
+        )
+        .unwrap();
+        j.save(if case == 3 {
             State::Done
         } else {
             State::Failed(f.clone())
@@ -173,7 +181,7 @@ async fn missing_mismatched_expired_and_successful_are_terminal() {
         .await;
         assert_eq!(a.replay(&f.letter, false).await.unwrap(), reason);
     }
-    assert_eq!(bus.sent("jobs").len(), 4);
+    assert!(bus.sent("jobs").is_empty());
     env.id = Uuid::now_v7();
     assert_eq!(
         a.replay(&failure(env.id).letter, false).await.unwrap(),
@@ -184,7 +192,7 @@ async fn missing_mismatched_expired_and_successful_are_terminal() {
 #[tokio::test]
 async fn restart_during_backoff_resumes_original_schedule() {
     let dir = tempfile::tempdir().unwrap();
-    let bus = MemoryBus::new("completions", 1);
+    let bus = MemoryBus::new("completions");
     let mut f = failure(Uuid::now_v7());
     f.chain.cycle = 1;
     f.failed_ms -= 45000;
