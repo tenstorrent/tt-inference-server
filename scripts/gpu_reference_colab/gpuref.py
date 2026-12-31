@@ -1073,7 +1073,7 @@ def build_provenance(args: argparse.Namespace) -> Dict[str, Any]:
 # exactly as it runs them for a TT deployment.
 
 SHIELD_REPO = "tenstorrent/tt-shield"
-SHIELD_WORKFLOW = "on-dispatch-tt-blaze-exabox-tests.yml"
+SHIELD_WORKFLOW = "on-dispatch-exabox-tests.yml"
 # The tt-shield repo secret holding the endpoint's API key (the TEST_* names are
 # selectable from env-variables). Its value is the driver's key file.
 ENDPOINT_KEY_SECRET = "TEST_GPUREF_ENDPOINT_API_KEY"
@@ -1092,7 +1092,7 @@ def shield_test(task: str) -> str:
     )
 
 
-# The step of tt-shield's test job (workflow_tt-blaze-exabox-tests.yml) that
+# The step of tt-shield's test job (workflow_exabox-tests.yml) that
 # turns the report's acceptance_criteria into the job's result. run.py exits 0
 # when the model misses its target, so `Run test` stays green and an accuracy
 # miss fails this step alone.
