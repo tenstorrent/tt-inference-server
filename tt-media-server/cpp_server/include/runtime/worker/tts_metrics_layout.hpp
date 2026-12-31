@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -166,6 +167,70 @@ constexpr size_t SCRATCH_LAST_VOCODE_EPOCH_MS = 18;
 // latency, ...).
 constexpr size_t SCRATCH_RESERVED_END = 32;
 
+/**
+ * The engine scheduler's admission and pacing state, copied from
+ * TtsScheduler::stats() by the runner (see ITtsScheduler::readStats). Engines
+ * built before that snapshot report nothing: the runner then never writes
+ * these cells, SCRATCH_SCHEDULER_STATS_EPOCH_MS stays 0 and the renderer
+ * exports none of these series.
+ *
+ * Values are as the engine reports them (microseconds where the name says
+ * Us); RealtimeLimitMilli is the engine's fractional limit times 1000.
+ * Append-only, never renumber.
+ */
+enum class SchedulerStat : uint8_t {
+  // gauges
+  LiveStreams = 0,
+  RealtimeLimitMilli,
+  MeanPerCodeUs,
+  DecoderEstUs,
+  PrefillQueue,
+  FirstChunkWaiting,
+  FirstChunkReady,
+  ActiveChunks,
+  PagesInFlight,
+  DecoderQueue,
+  // counters
+  PrefillPages,
+  DecodePages,
+  DecodePageRows,
+  FirstChunksAdmitted,
+  GateWaitUs,
+  SlotWaitUs,
+  PrefillsDone,
+  PrefillUs,
+  FirstChunksSlotted,
+  GateClosedMaxLiveUs,
+  GateClosedUnmeasuredUs,
+  GateClosedRealtimeUs,
+  DecoderChunks,
+  DecoderUs,
+  FirstAudios,
+  FirstAudioUs,
+  PacingUnderruns,
+  RealtimeMisses,
+  StallUs,
+  Count,
+};
+
+constexpr size_t SCHEDULER_STAT_COUNT =
+    static_cast<size_t>(SchedulerStat::Count);
+
+using SchedulerStats = std::array<uint64_t, SCHEDULER_STAT_COUNT>;
+
+/** Epoch ms of the runner's last scheduler-stats publish; 0 means the engine
+ *  has reported none. */
+constexpr size_t SCRATCH_SCHEDULER_STATS_EPOCH_MS = 32;
+constexpr size_t SCHEDULER_STATS_BASE = 33;
+
+inline size_t schedulerStatIdx(SchedulerStat stat) {
+  return SCHEDULER_STATS_BASE + static_cast<size_t>(stat);
+}
+
+static_assert(SCHEDULER_STATS_BASE + SCHEDULER_STAT_COUNT <=
+                  WORKER_SCRATCH_U64_COUNT,
+              "tts scheduler-stats cells exceed scratch capacity");
+
 static_assert(CODEC_TOKENS_BASE + VOICE_SOURCE_COUNT <= AUDIO_FRAMES_BASE,
               "tts codec-token cells overlap the audio-frame region");
 static_assert(AUDIO_FRAMES_BASE + BATCH_BUCKET_COUNT <= VOCODER_CHUNKS_BASE,
@@ -175,7 +240,7 @@ static_assert(VOCODER_CHUNKS_BASE + BATCH_BUCKET_COUNT <=
               "tts vocoder-chunk cells overlap the sample-rate cell");
 static_assert(SCRATCH_LAST_VOCODE_EPOCH_MS < SCRATCH_RESERVED_END,
               "tts vocode cells overflow the reserved aggregate region");
-static_assert(SCRATCH_RESERVED_END <= WORKER_SCRATCH_U64_COUNT,
-              "tts layout exceeds scratch capacity");
+static_assert(SCRATCH_RESERVED_END <= SCRATCH_SCHEDULER_STATS_EPOCH_MS,
+              "tts aggregate region overlaps the scheduler-stats cells");
 
 }  // namespace tt::worker::tts
