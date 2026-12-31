@@ -397,6 +397,20 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_topic_never_waits_during_an_admission_poll() {
+        let bus = MemoryBus::new("done", 1);
+        let idle = bus.tasks("idle", "g", 1).await.unwrap();
+        let busy = bus.tasks("busy", "g", 1).await.unwrap();
+        bus.send(record("busy", "1", None)).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(idle.poll_task().await.unwrap().is_none());
+        assert!(busy.poll_task().await.unwrap().is_some());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        bus.send(record("idle", "2", None)).await.unwrap();
+        assert!(idle.poll_task().await.unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn a_task_goes_to_exactly_one_of_the_competing_consumers() {
         let bus = MemoryBus::new("done", 4);

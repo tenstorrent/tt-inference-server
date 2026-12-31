@@ -76,6 +76,7 @@ impl Pool {
             return Ok((delivery, self.next_dispatch()));
         };
         const RECHECK: Duration = Duration::from_millis(50);
+        let mut idle = Duration::from_millis(10);
         loop {
             let mut probes = FuturesUnordered::new();
             let start = self.next_index();
@@ -83,7 +84,14 @@ impl Pool {
                 let index = (start + offset) % self.servers.len();
                 let server = &self.servers[index];
                 probes.push(async move {
-                    let guard = server.reservation.clone().try_lock_owned().ok()?;
+                    // Queue behind a competing probe, but recheck other servers
+                    // if this one has a long HTTP submission in progress.
+                    let guard = tokio::time::timeout(
+                        Duration::from_millis(50),
+                        server.reservation.clone().lock_owned(),
+                    )
+                    .await
+                    .ok()?;
                     if !server.accepts_job(limit).await {
                         return None;
                     }
@@ -93,17 +101,21 @@ impl Pool {
                     })
                 });
             }
+            let mut delay = RECHECK;
             while let Some(candidate) = probes.next().await {
                 if let Some(dispatch) = candidate {
                     // Cancel other probes and release their locks immediately.
                     drop(probes);
-                    if let Ok(result) = tokio::time::timeout(RECHECK, consumer.recv()).await {
-                        return Ok((result?, dispatch));
+                    if let Some(delivery) = consumer.poll_task().await? {
+                        return Ok((delivery, dispatch));
                     }
+                    drop(dispatch);
+                    delay = idle;
+                    idle = (idle * 2).min(Duration::from_millis(250));
                     break;
                 }
             }
-            tokio::time::sleep(RECHECK).await;
+            tokio::time::sleep(delay).await;
         }
     }
 
