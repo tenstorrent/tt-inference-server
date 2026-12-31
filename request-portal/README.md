@@ -393,3 +393,8 @@ cargo fmt --check
 cargo test --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+### Staging checks
+
+See [opt-in staging checks](scripts/staging/README.md) for isolated RabbitMQ
+scenarios, loopback media fixtures and the optional single-node Galaxy runner.
