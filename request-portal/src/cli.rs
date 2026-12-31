@@ -22,9 +22,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use tokio::sync::watch;
 
-use crate::bus::Bus;
 use crate::bus::admin::{self, Status};
-use crate::bus::kafka::KafkaBus;
+use crate::bus::rabbit::RabbitBus;
 use crate::config::model::Config;
 use crate::config::{Mode, load_path, redact};
 use crate::http::admin::Admin;
@@ -52,7 +51,7 @@ struct ConfigArg {
 #[command(
     name = "request-portal",
     version,
-    about = "A durable request queue in front of inference servers, on Redpanda/Kafka"
+    about = "A durable request queue in front of inference servers, on RabbitMQ or Kafka"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -223,10 +222,8 @@ fn run_sender(config_path: PathBuf) -> anyhow::Result<()> {
 
 async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
     let metrics = Metrics::new("sender");
-    let bus = KafkaBus::connect(&config, &instance)?;
-    let fatal = bus.fatal();
     let (probe_stop, probe_rx) = watch::channel(false);
-    let probe = bus.spawn_health_probe(probe_rx);
+    let (bus, fatal, probe) = crate::bus::connect(&config, &instance, probe_rx).await?;
 
     // The admin port comes up first so an instance that is still waiting for
     // its topics answers /healthz and says why it is not ready.
@@ -335,11 +332,8 @@ async fn processor_main(
     only: Option<Vec<String>>,
 ) -> anyhow::Result<()> {
     let metrics = Metrics::new("processor");
-    let kafka = KafkaBus::connect(&config, &instance)?;
-    let fatal = kafka.fatal();
     let (probe_stop, probe_rx) = watch::channel(false);
-    let probe = kafka.spawn_health_probe(probe_rx);
-    let bus: Arc<dyn Bus> = kafka;
+    let (bus, fatal, probe) = crate::bus::connect(&config, &instance, probe_rx).await?;
 
     let running: Arc<OnceLock<Arc<Processor>>> = Arc::default();
     let ready = {
@@ -416,21 +410,39 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         .max()
         .unwrap_or(0)
         .max(20);
-    for (name, t) in &config.topics {
+    if let Some(r) = &config.rabbitmq {
+        println!("  RabbitMQ direct exchange {}", r.exchange);
         println!(
-            "  {name:<width$} {:>3} partitions  max message {:>10} B  upstream {:<10} concurrency {}",
-            t.partitions,
-            t.max_message_bytes.0,
-            t.upstream.as_deref().unwrap_or("-"),
-            t.concurrency
+            "  Generation pull (basic.get) when model_ready and queue_size <= {}",
+            config.processor.queue_size_threshold.unwrap_or(0)
+        );
+        for (name, t) in &config.topics {
+            println!(
+                "  {name:<width$} quorum queue  concurrency {}",
+                t.concurrency
+            );
+        }
+        if let Some(q) = &config.processor.dead_letter_topic {
+            println!("  {q:<width$} quorum queue (dead letters)");
+        }
+        println!("  {} exclusive reply queues", config.completions.topic);
+    } else {
+        for (name, t) in &config.topics {
+            println!(
+                "  {name:<width$} {:>3} partitions  max message {:>10} B  upstream {:<10} concurrency {}",
+                t.partitions,
+                t.max_message_bytes.0,
+                t.upstream.as_deref().unwrap_or("-"),
+                t.concurrency
+            );
+        }
+        println!(
+            "  {:<width$} {:>3} partitions  max message {:>10} B  (completions: one partition per sender)",
+            config.completions.topic,
+            config.completions.partitions,
+            config.completions.max_message_bytes.0
         );
     }
-    println!(
-        "  {:<width$} {:>3} partitions  max message {:>10} B  (completions: one partition per sender)",
-        config.completions.topic,
-        config.completions.partitions,
-        config.completions.max_message_bytes.0
-    );
     if !config.routes.is_empty() {
         println!("\nroutes (first match wins):");
         for (i, r) in config.routes.iter().enumerate() {
@@ -545,6 +557,9 @@ fn topics(config_path: PathBuf, create: bool) -> anyhow::Result<()> {
     let config = load_path(&config_path, Mode::Admin)?;
     let specs = admin::topic_specs(&config);
     let rt = runtime(1, "portal-admin")?;
+    if config.rabbitmq.is_some() {
+        return rt.block_on(async { RabbitBus::connect(&config).await?.topology(create).await });
+    }
     let reports = rt.block_on(async {
         if create {
             admin::create_missing(&config, &specs).await

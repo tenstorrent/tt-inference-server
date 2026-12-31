@@ -126,10 +126,15 @@ impl Pool {
     }
 }
 
-/// Owner-specific calls stay pinned. Generation calls can switch servers
-/// after a connect failure, subject to the original admission policy.
+/// Kafka can select a new server on a connect failure. Job operations and
+/// RabbitMQ workers stay pinned to their assigned server across retries.
 pub(super) enum Dispatch {
     Owner(usize),
+    // Release the worker as soon as HTTP processing ends, before publication.
+    Worker {
+        index: usize,
+        _done: tokio::sync::oneshot::Sender<()>,
+    },
     RoundRobin(usize),
     Reserved {
         index: usize,
@@ -141,7 +146,10 @@ pub(super) enum Dispatch {
 impl Dispatch {
     fn index(&self) -> usize {
         match *self {
-            Self::Owner(index) | Self::RoundRobin(index) | Self::Reserved { index, .. } => index,
+            Self::Owner(index)
+            | Self::Worker { index, .. }
+            | Self::RoundRobin(index)
+            | Self::Reserved { index, .. } => index,
         }
     }
 
@@ -160,9 +168,9 @@ impl Dispatch {
                 wait.await;
                 Self::RoundRobin(next)
             }
-            Self::Owner(index) => {
+            Self::Owner(_) | Self::Worker { .. } => {
                 wait.await;
-                Self::Owner(index)
+                self
             }
         }
     }
@@ -194,6 +202,9 @@ pub struct CallResult {
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Bytes,
     pub attempts: u32,
+    /// Set only when the final allowed attempt hit an enabled retry condition.
+    /// Preserve the upstream status even if reading its body fails.
+    pub exhausted: Option<(&'static str, u16)>,
     pub detail: Option<String>,
 }
 
@@ -205,6 +216,7 @@ impl CallResult {
             headers: Vec::new(),
             body: Bytes::new(),
             attempts,
+            exhausted: None,
             detail: Some(detail.into()),
         }
     }
@@ -271,8 +283,27 @@ impl Upstream {
         })
     }
 
+    /// Coalesce the same server across named upstream pools. Preserve base
+    /// paths for distinct services behind one reverse proxy.
+    pub(super) fn endpoint(&self) -> (String, String, u16, String) {
+        let port = self
+            .authority
+            .port_u16()
+            .unwrap_or(if self.scheme == Scheme::HTTPS {
+                443
+            } else {
+                80
+            });
+        (
+            self.scheme.to_string(),
+            self.authority.host().to_ascii_lowercase(),
+            port,
+            self.base_path.clone(),
+        )
+    }
+
     /// An unavailable, malformed or slow probe cannot grant admission.
-    async fn accepts_job(&self, limit: u64) -> bool {
+    pub(super) async fn accepts_job(&self, limit: u64) -> bool {
         let probe = async {
             let uri = Uri::builder()
                 .scheme(self.scheme.clone())
@@ -331,21 +362,45 @@ impl Upstream {
     }
 }
 
+/// Per-call settings shared by owner lookups and generation submissions.
+pub(super) struct Call<'a> {
+    pub retry: &'a RetryConfig,
+    pub budget: Duration,
+    pub max_response_bytes: usize,
+    pub metrics: &'a TopicHandles,
+}
+
 impl Pool {
-    /// Run the call. `budget` is the time left before the caller gives up (or
-    /// the topic's own limit, whichever is shorter).
     pub(super) async fn execute(
         &self,
         mut dispatch: Dispatch,
         env: &RequestEnvelope,
-        retry: &RetryConfig,
-        budget: Duration,
-        max_response_bytes: usize,
-        metrics: &TopicHandles,
+        call: Call<'_>,
+        progress: &mut super::Progress<'_>,
     ) -> CallResult {
+        let Call {
+            retry,
+            budget,
+            max_response_bytes,
+            metrics,
+        } = call;
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
-        let mut attempt = 0u32;
+        let mut attempt = match progress.journal.map(|j| &j.state) {
+            Some(super::State::Running(used)) => *used,
+            _ => 0,
+        };
+        progress.attempts = attempt;
+        if attempt >= retry.max_attempts {
+            let mut result = CallResult::failure(
+                Outcome::Internal,
+                502,
+                attempt,
+                "prior execution ended without a recorded response",
+            );
+            result.exhausted = Some(("attempt_outcome_unknown", 502));
+            return result;
+        }
         loop {
             attempt += 1;
             let remaining = left();
@@ -365,6 +420,21 @@ impl Pool {
                 }
             };
 
+            // Persist the reservation before dispatch. A crash between these
+            // two operations consumes a slot but cannot exceed the budget.
+            if let Some(j) = progress.journal {
+                j.save(super::State::Running(attempt)).await;
+            }
+            progress.attempts = attempt;
+            let remaining = left();
+            if remaining.is_zero() {
+                return CallResult::failure(
+                    Outcome::UpstreamTimeout,
+                    504,
+                    attempt,
+                    "deadline expired while reserving attempt",
+                );
+            }
             let response = match tokio::time::timeout(remaining, server.client.request(request))
                 .await
             {
@@ -401,18 +471,23 @@ impl Pool {
                     } else {
                         "the connection to the inference server failed"
                     };
-                    return CallResult::failure(
+                    let mut result = CallResult::failure(
                         Outcome::UpstreamUnreachable,
                         502,
                         attempt,
                         format!("{why}: {}", root_cause(&e)),
                     );
+                    if connect && retry.on_connect_error && attempt == retry.max_attempts {
+                        result.exhausted = Some(("connect_error", 502));
+                    }
+                    return result;
                 }
                 Ok(Ok(resp)) => resp,
             };
 
             let status = response.status();
-            if retry.on_status.contains(&status.as_u16()) && attempt < retry.max_attempts {
+            let retryable = retry.on_status.contains(&status.as_u16());
+            if retryable && attempt < retry.max_attempts {
                 let delay = backoff(retry, attempt, retry_after(response.headers()));
                 if delay < left() {
                     // The server said "not now" before doing any work.
@@ -427,7 +502,7 @@ impl Pool {
             let collected =
                 tokio::time::timeout(left(), Limited::new(body, max_response_bytes).collect())
                     .await;
-            return match collected {
+            let mut result = match collected {
                 Err(_) => CallResult::failure(
                     Outcome::UpstreamTimeout,
                     504,
@@ -461,10 +536,15 @@ impl Pool {
                             .collect(),
                         body: collected.to_bytes(),
                         attempts: attempt,
+                        exhausted: None,
                         detail: None,
                     }
                 }
             };
+            if retryable && attempt == retry.max_attempts {
+                result.exhausted = Some(("http_status", status.as_u16()));
+            }
+            return result;
         }
     }
 }
@@ -614,7 +694,7 @@ mod tests {
             deadline_ms: 0,
             reply: crate::envelope::ReplyAddress {
                 topic: "c".into(),
-                partition: 0,
+                partition: Some(0),
                 instance: "s".into(),
             },
             headers: vec![

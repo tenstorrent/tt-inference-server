@@ -225,6 +225,18 @@ sender:
   drop_request_headers: [authorization]
 
 processor:
+  # Optional. Run "topics create" before starting processors. The DLQ has one
+  # partition, 24h retention and the completions topic's replication factor.
+  # After the final configured HTTP retry, publish the request ID, source
+  # topic/partition/offset, reason, status and attempt count. No request bodies,
+  # response bodies or headers are copied. Source offsets expire with the input.
+  # Delivery is at least once. A DLQ outage holds the task slot and its offset
+  # until publication succeeds or the processor shuts down.
+  dead_letter_topic: request-portal.dead-letter
+  # Opt-in durable HTTP attempt budget. Pre-create a private shared directory
+  # with cross-host file locks and atomic rename. Recovery also needs read
+  # access to partition 0 of the retained DLQ. See RETRY_JOURNAL.md.
+  # retry_journal_dir: /var/lib/request-portal/retries
   # Before each generation request, require model_ready and queue_size <= this
   # threshold on GET /tt-liveness. Zero waits for an empty queue. With 2, the
   # processor can submit when two jobs are already waiting. Omit to disable

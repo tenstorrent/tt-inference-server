@@ -29,6 +29,7 @@ mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 anyhow = "1"
+lapin = { version = "4.13.1", default-features = false, features = ["default-runtime", "rustls--ring", "rustls-webpki-roots-certs"] }
 async-trait = "0.1"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }

@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
 # Request portal
 
-A durable request queue in front of inference servers, on Redpanda (or any Kafka).
+A durable request queue in front of inference servers. For **RabbitMQ** use [the AMQPS setup](RABBITMQ.md) and [example configuration](config/rabbitmq.yml). The Redpanda/Kafka deployment below remains supported.
 
 It has two modes of one binary. The **sender** looks like an inference server: it takes an HTTP
 request, gives it an id, wraps the original API call in an envelope and puts it on a Redpanda
@@ -238,13 +238,15 @@ will be senders (the default is 32). `sender.instance_id` (e.g. `${HOSTNAME}`) m
 
 ### Jobs
 
+For [RabbitMQ job routing](RABBITMQ.md#job-calls-and-heartbeats), cached single-job calls go
+directly to the known processor. The broadcast flow below describes discovery.
+
 An inference server keeps its jobs in its own memory. With more than one server, a call about a
 job (status, download, cancel, delete) has to be answered by the server that accepted the job,
 and nothing in front of the servers knows which one that is.
 
-The portal answers it without another component, on one condition: **one processor runs next to
-each inference server** (its `upstreams.<name>.url` is that server, not a Service in front of all
-of them). Then:
+Assign each server to one processor. Configure its local pool with direct server URLs
+in `upstreams.<name>.url` and `additional_urls` so each server can be queried individually.
 
 ```text
   caller ──► sender ──► jobs topic ──► every processor ──► its own inference server
@@ -253,8 +255,7 @@ of them). Then:
 ```
 
 - A request that no `routes` entry takes and that matches a path under `jobs.routes` is a job
-  call. The sender puts it on `jobs.topic`, which **every** processor reads whole (no consumer
-  group), so it reaches all of them.
+  call. Discovery uses `jobs.topic` to reach every processor.
 - Each processor asks its server the route's `probe` (a read-only `GET`, e.g.
   `/v1/jobs/{job}`). `2xx` means the job is here: only then does the processor send the call
   itself, so **a cancel or a delete never reaches a server it is not for**. A status poll is its
@@ -305,25 +306,28 @@ What it costs, and what it does not do:
   config and unique processor ID per center. Servers share the upstream credentials and
   must have disjoint job IDs. Keep the same consumer group across centers. With no additional
   URLs the processor serves one server as before.
-  With `processor.queue_size_threshold` configured, the processor reserves a ready server
+  With Kafka and `processor.queue_size_threshold` configured, the processor reserves a ready server
   via `GET /tt-liveness` before reading a generation task. A refused connection triggers
   a fresh capacity check within the original deadline. Omit the threshold for round-robin
-  routing and failover to the next local server. HTTP status retries stay on the same
-  server. A timeout or connection loss after dispatch never triggers failover. The processor
-  probes local servers concurrently, merges job lists and sends mutations only to a confirmed
-  owner. A targeted poll can reuse a local server hint for 60 seconds.
+  routing and failover to the next local server. With [RabbitMQ](RABBITMQ.md), each worker
+  always checks capacity and retries on its own server. HTTP status retries stay on the same
+  server with either broker. A timeout or connection loss after dispatch never triggers failover.
+  The processor probes local servers concurrently, merges job lists and sends mutations only
+  to a confirmed owner. A targeted poll can reuse a local server hint for 60 seconds.
   A broadcast always searches afresh. Set `jobs.owner_cache_capacity: 0` on all processes
   to disable both caches. Concurrency limits are per processor, so consider the number of
   local servers when sizing them. A processor outage affects all its local servers.
 - **Status polls cache the owner, never the response.** After a successful poll, the sender
-  remembers the processor for that route and job ID for 60 seconds. All processors still read
+  remembers the processor for that route and job ID for 60 seconds. With Kafka, all processors still read
   the jobs topic, but only the named processor queries its server on a hit. A missing job,
   an uncertain result or a slow reply (up to `jobs.owner_poll_timeout`, default 250 ms after publish,
   capped at half the remaining budget)
   triggers fresh discovery within the original deadline. An authorization denial is final.
   A timeout alone preserves the hint. A `not_mine` or `unknown` answer evicts it.
-  A departed processor loses its entries. Lists, downloads and mutations keep their original
-  broadcast behavior. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
+  A departed processor loses its entries. Lists always use broadcast. Kafka downloads and
+  mutations still use broadcast. RabbitMQ sends them to the cached processor
+  first and rechecks ownership before execution. A targeted mutation timeout
+  returns `504 job_outcome_unknown` without a second dispatch. Set `jobs.owner_cache_capacity: 0` to disable hints (default 16384
   entries per sender). At capacity new jobs use discovery until space becomes available.
   Concurrent cold polls for one key share discovery while capacity permits. Each caller
   still fetches its own status. If discovery yields no hint, waiters retry independently.

@@ -187,7 +187,42 @@ pub fn validate(c: &Config, mode: Mode) -> Result<(), ConfigError> {
         ));
     }
 
-    validate_kafka(c, &mut p);
+    if let Some(r) = &c.rabbitmq {
+        if c.processor.dead_letter_topic.is_some() && c.processor.retry_journal_dir.is_none() {
+            p.push("RabbitMQ DLQ requires processor.retry_journal_dir".into());
+        }
+        if !c.kafka.brokers.is_empty() {
+            p.push("configure either rabbitmq or kafka, never both".into());
+        }
+        if r.max_message_size.0 == 0 || r.max_message_size.0 > 536_870_912 {
+            p.push("rabbitmq.max_message_size must be between 1 byte and 512 MiB".into());
+        }
+        if !valid_topic_name(&r.exchange) || r.exchange.starts_with("amq.") {
+            p.push("rabbitmq.exchange must be a non-reserved name".into());
+        }
+        if r.url_env.is_empty()
+            || !r
+                .url_env
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            p.push("rabbitmq.url_env must name an environment variable".into());
+        }
+        if !r.tls.verify_hostname || r.tls.cert_file.is_some() != r.tls.key_file.is_some() {
+            p.push(
+                "rabbitmq requires hostname verification and paired TLS certificate and key".into(),
+            );
+        }
+        if c.topics
+            .keys()
+            .chain(c.processor.dead_letter_topic.iter())
+            .any(|q| q.starts_with("amq."))
+        {
+            p.push("RabbitMQ queue names cannot start with amq.".into());
+        }
+    } else {
+        validate_kafka(c, &mut p);
+    }
     validate_topics(c, &mut p);
     validate_jobs(c, mode, &mut p);
 
@@ -309,6 +344,24 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
         }
     }
 
+    if let Some(dir) = &c.processor.retry_journal_dir
+        && (!dir.is_absolute() || c.processor.dead_letter_topic.is_none())
+    {
+        p.push(
+            "processor.retry_journal_dir requires an absolute path and processor.dead_letter_topic"
+                .into(),
+        );
+    }
+    if let Some(dlq) = &c.processor.dead_letter_topic {
+        if !valid_topic_name(dlq) {
+            p.push("processor.dead_letter_topic: invalid Kafka topic name".into());
+        } else if c.topics.contains_key(dlq) || *dlq == c.completions.topic {
+            p.push(
+                "processor.dead_letter_topic must be distinct from tasks and completions".into(),
+            );
+        }
+    }
+
     let comp = &c.completions;
     if !valid_topic_name(&comp.topic) {
         p.push(format!(
@@ -356,7 +409,8 @@ fn validate_sender(c: &Config, p: &mut Vec<String>) {
             "sender.instance_id: {id:?} must be 1-128 of A-Z a-z 0-9 - _ . :"
         ));
     }
-    if let Some(partition) = s.reply_partition
+    if c.rabbitmq.is_none()
+        && let Some(partition) = s.reply_partition
         && partition >= c.completions.partitions
     {
         p.push(format!(
@@ -392,6 +446,9 @@ fn validate_jobs(c: &Config, mode: Mode, p: &mut Vec<String>) {
             "jobs.topic: {:?} is not a valid Kafka topic name",
             j.topic
         ));
+    }
+    if c.processor.dead_letter_topic.as_ref() == Some(&j.topic) {
+        p.push("jobs.topic must be distinct from the dead-letter queue".into());
     }
     if j.topic == c.completions.topic || c.topics.contains_key(&j.topic) {
         p.push(format!(
@@ -759,6 +816,25 @@ upstreams:
     }
 
     #[test]
+    fn journal_requires_absolute_directory_and_dlq() {
+        for fields in [
+            "retry_journal_dir: /journal",
+            "retry_journal_dir: relative, dead_letter_topic: failures",
+        ] {
+            let yaml = format!("{MINIMAL}processor: {{ {fields} }}");
+            assert!(problems(&yaml).contains("retry_journal_dir"));
+        }
+    }
+
+    #[test]
+    fn dead_letter_topic_must_be_valid_and_separate() {
+        for name in ["image", "request-portal.completions", "bad name", ""] {
+            let yaml = format!("{MINIMAL}processor: {{ dead_letter_topic: '{name}' }}");
+            assert!(problems(&yaml).contains("processor.dead_letter_topic"));
+        }
+    }
+
+    #[test]
     fn the_completions_topic_cannot_be_a_task_topic() {
         let yaml = MINIMAL
             .replace(
@@ -835,5 +911,25 @@ jobs:
             problems(&format!("{MINIMAL}\njobs: {{ upstream: media }}"))
                 .contains("jobs.routes: at least one")
         );
+    }
+
+    #[test]
+    fn rabbitmq_transport() {
+        let yaml = include_str!("../../config/rabbitmq.yml");
+        let cfg = parse(yaml).unwrap();
+        let rabbit = cfg.rabbitmq.unwrap();
+        assert!(rabbit.tls.verify_hostname);
+        assert_eq!(rabbit.max_message_size.0, 16 * 1024 * 1024);
+        for size in ["0", "513MiB"] {
+            assert!(parse(&yaml.replace("16MiB", size)).is_err());
+        }
+        for extra in ["kafka: {brokers: localhost:9092}", ""] {
+            let bad = if extra.is_empty() {
+                yaml.replace("exchange: request-portal", "exchange: amq.topic")
+            } else {
+                format!("{yaml}\n{extra}")
+            };
+            assert!(parse(&bad).is_err());
+        }
     }
 }

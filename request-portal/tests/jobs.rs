@@ -96,10 +96,15 @@ const JOBS: &str = "
       probe: '/v1/videos/generations/{job}'
 ";
 
-fn config(upstream: &str, jobs: &str) -> Config {
+fn config(upstream: &str, jobs: &str, rabbit: bool) -> Config {
+    let transport = if rabbit {
+        "rabbitmq: { url_env: TEST_AMQP_URL, exchange: test }"
+    } else {
+        "kafka: { brokers: 'memory:0' }"
+    };
     let yaml = format!(
         "version: 1
-kafka: {{ brokers: 'memory:0' }}
+{transport}
 completions: {{ partitions: 4 }}
 topics: {{ video: {{ upstream: media, concurrency: 1 }} }}
 routes:
@@ -136,8 +141,12 @@ impl Fleet {
     }
 
     async fn grouped(groups: Vec<Vec<MockInference>>, jobs: &str) -> Self {
-        let sender_config = config("http://127.0.0.1:9", jobs);
-        let bus = MemoryBus::new(&sender_config.completions.topic, 4);
+        Self::with_transport(groups, jobs, false).await
+    }
+
+    async fn with_transport(groups: Vec<Vec<MockInference>>, jobs: &str, rabbit: bool) -> Self {
+        let sender_config = config("http://127.0.0.1:9", jobs, rabbit);
+        let bus = MemoryBus::new(&sender_config.completions.topic, 4).queue_mode(rabbit);
         let metrics = Metrics::new("test");
         let Started {
             sender,
@@ -200,7 +209,7 @@ impl Fleet {
     }
 
     async fn add_group(&mut self, group: Vec<MockInference>) {
-        let mut cfg = config(&group[0].url(), &self.jobs);
+        let mut cfg = config(&group[0].url(), &self.jobs, !self.bus.retained_log());
         cfg.upstreams.get_mut("media").unwrap().additional_urls =
             group.iter().skip(1).map(|s| s.url()).collect();
         let name = format!("processor-{}", self.processors.len());
@@ -301,6 +310,86 @@ async fn dc_two_processors_find_four_owners_and_target_repeat_polls() {
     for (i, s) in f.servers.iter().enumerate() {
         assert_eq!(s.calls() - before[i], if i == 3 { 3 } else { 0 });
     }
+}
+
+#[tokio::test]
+async fn rabbit_cached_operations_recheck_only_the_local_owner() {
+    let f = Fleet::with_transport(
+        vec![
+            vec![job_api("a", &["a"]).await, job_api("b", &["b"]).await],
+            vec![job_api("c", &["c"]).await],
+        ],
+        JOBS,
+        true,
+    )
+    .await;
+    assert_eq!(f.get("/v1/jobs/b").await.json()["server"], "b");
+    let job_calls = |server: &MockInference| {
+        calls(server)
+            .into_iter()
+            .filter(|c| c.contains("/v1/jobs/"))
+            .collect::<Vec<_>>()
+    };
+    f.until("remote discovery", |f| !job_calls(&f.servers[2]).is_empty())
+        .await;
+    assert_eq!(
+        f.get("/v1/jobs/b/content/0").await.text(),
+        "video of b from b"
+    );
+    assert_eq!(
+        f.call("POST", "/v1/jobs/b/cancel", &[]).await.json()["server"],
+        "b"
+    );
+    assert_eq!(
+        f.call("DELETE", "/v1/jobs/b", &[]).await.json()["deleted"],
+        "b"
+    );
+    assert_eq!(job_calls(&f.servers[2]), ["GET /v1/jobs/b"]);
+    // Local discovery may cancel its outstanding GET to a when b answers.
+    assert!(job_calls(&f.servers[0]).len() <= 1);
+    assert_eq!(
+        job_calls(&f.servers[1]),
+        [
+            "GET /v1/jobs/b",
+            "GET /v1/jobs/b",
+            "GET /v1/jobs/b/content/0",
+            "GET /v1/jobs/b",
+            "POST /v1/jobs/b/cancel",
+            "GET /v1/jobs/b",
+            "DELETE /v1/jobs/b"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rabbit_failed_cancel_after_positive_probe_is_not_broadcast_again() {
+    let owner = MockInference::start(|req| {
+        if req.method == "POST" {
+            Answer::status(503, "unknown result")
+        } else if req.target == "/v1/jobs/b" {
+            Answer::ok("found")
+        } else {
+            Answer::status(404, "missing")
+        }
+    })
+    .await;
+    let f = Fleet::with_transport(
+        vec![vec![owner], vec![job_api("c", &["c"]).await]],
+        JOBS,
+        true,
+    )
+    .await;
+    assert_eq!(f.get("/v1/jobs/b").await.status, StatusCode::OK);
+    let result = f.call("POST", "/v1/jobs/b/cancel", &[]).await;
+    assert_eq!(result.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(result.text(), "unknown result");
+    assert_eq!(
+        calls(&f.servers[0])
+            .iter()
+            .filter(|c| c.starts_with("POST "))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

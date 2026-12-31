@@ -38,7 +38,10 @@ impl<T> OneOrMany<T> {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub version: u32,
+    #[serde(default)]
     pub kafka: KafkaConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rabbitmq: Option<RabbitConfig>,
     /// Every queue this deployment knows about. A route can only point at a
     /// topic listed here, and a processor only drains topics listed here.
     pub topics: BTreeMap<String, TopicConfig>,
@@ -82,6 +85,37 @@ pub struct KafkaConfig {
     /// schema does not cover. They win over the settings above.
     #[serde(default)]
     pub extra: BTreeMap<String, String>,
+}
+
+impl Default for KafkaConfig {
+    fn default() -> Self {
+        Self {
+            brokers: String::new(),
+            client_id: default_client_id(),
+            security: Default::default(),
+            producer: Default::default(),
+            consumer: Default::default(),
+            metadata_timeout: default_metadata_timeout(),
+            extra: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RabbitConfig {
+    /// Environment variable holding the AMQPS URI, including vhost and authentication.
+    pub url_env: String,
+    pub exchange: String,
+    /// Maximum AMQP payload, including portal framing.
+    #[serde(default = "default_rabbit_message_size")]
+    pub max_message_size: Size,
+    #[serde(default)]
+    pub tls: TlsConfig,
+}
+
+fn default_rabbit_message_size() -> Size {
+    Size::mib(16)
 }
 
 fn default_client_id() -> String {
@@ -636,9 +670,14 @@ impl Default for SenderConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProcessorConfig {
-    /// Maximum number of waiting jobs observed before pulling one more request.
-    /// Zero requires an empty queue. Omit for backends without /tt-liveness.
+    /// Inclusive /tt-liveness limit before fetching a generation request.
+    /// Defaults to zero for RabbitMQ. Kafka probes only when configured.
     pub queue_size_threshold: Option<u64>,
+    /// Optional metadata topic for requests that exhaust upstream retries.
+    pub dead_letter_topic: Option<String>,
+    /// Dedicated, durable directory shared by all processors of this deployment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_journal_dir: Option<std::path::PathBuf>,
     pub admin_listen: Option<String>,
     pub instance_id: Option<String>,
     /// Consumer groups are `<consumer_group>.<topic>`, one per topic, so
@@ -659,6 +698,8 @@ impl Default for ProcessorConfig {
     fn default() -> Self {
         Self {
             queue_size_threshold: None,
+            dead_letter_topic: None,
+            retry_journal_dir: None,
             admin_listen: Some("0.0.0.0:9903".into()),
             instance_id: None,
             consumer_group: "request-portal".into(),

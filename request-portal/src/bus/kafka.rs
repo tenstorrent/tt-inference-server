@@ -595,7 +595,7 @@ impl Consumer for KafkaConsumer {
         }
     }
 
-    fn ack(&self, partition: i32, offset: i64) {
+    async fn ack(&self, partition: i32, offset: i64) {
         let Some(tracker) = &self.tracker else { return };
         if let Some(done_through) = tracker.complete(partition, offset)
             && let Err(e) = self
@@ -626,6 +626,81 @@ impl Consumer for KafkaConsumer {
 
 #[async_trait]
 impl Bus for KafkaBus {
+    async fn probe_dead_letter(
+        &self,
+        record: &OutRecord,
+        from: Option<i64>,
+    ) -> Result<super::DeadLetterProbe, BusError> {
+        use super::DeadLetterProbe;
+        let producer = self.producer.clone();
+        let record = record.clone();
+        let timeout = self.metadata_timeout();
+        // Create a reader only for an uncertain send. Never join a group,
+        // store offsets, or use a reset policy that could silently skip data.
+        let reader = if from.is_some() {
+            let mut cc = completions_consumer_config(
+                &self.kafka,
+                &self.instance,
+                self.max_record_bytes,
+                &Self::env(),
+            )?;
+            cc.set("enable.auto.commit", "false")
+                .set("enable.auto.offset.store", "false")
+                .set("allow.auto.create.topics", "false")
+                .set("auto.offset.reset", "error")
+                .set("isolation.level", "read_committed");
+            Some(cc)
+        } else {
+            None
+        };
+        tokio::task::spawn_blocking(move || {
+            let topic = record.topic.as_ref();
+            let (low, high) = producer
+                .inner
+                .client()
+                .fetch_watermarks(topic, 0, timeout)
+                .map_err(BusError::new)?;
+            let mut cursor = from.unwrap_or(high);
+            if low < 0 || cursor < low || cursor > high {
+                return Err(BusError::new(format!(
+                    "DLQ history unavailable for {topic}[0] from {cursor} (retained {low}..{high})"
+                )));
+            }
+            if cursor == high {
+                return Ok(DeadLetterProbe::Absent { next: high });
+            }
+            let consumer: BaseConsumer = reader
+                .ok_or_else(|| BusError::new("missing DLQ reader"))?
+                .create()
+                .map_err(BusError::new)?;
+            let mut tpl = TopicPartitionList::new();
+            tpl.add_partition_offset(topic, 0, Offset::Offset(cursor))
+                .map_err(BusError::new)?;
+            consumer.assign(&tpl).map_err(BusError::new)?;
+            // The portal provisions an uncompacted, non-transactional DLQ.
+            // A gap, timeout or rebalance is not proof that a key is missing.
+            while cursor < high {
+                let message = consumer
+                    .poll(timeout)
+                    .ok_or_else(|| BusError::new("DLQ read timed out"))?
+                    .map_err(BusError::new)?;
+                if message.offset() != cursor {
+                    return Err(BusError::new("incomplete DLQ history"));
+                }
+                if message.key() == Some(record.key.as_ref()) {
+                    if message.payload() != Some(record.payload.as_ref()) {
+                        return Err(BusError::new("conflicting dead-letter metadata"));
+                    }
+                    return Ok(DeadLetterProbe::Present);
+                }
+                cursor += 1;
+            }
+            Ok(DeadLetterProbe::Absent { next: high })
+        })
+        .await
+        .map_err(BusError::new)?
+    }
+
     fn producer(&self) -> Arc<dyn Producer> {
         self.producer.clone()
     }
@@ -666,10 +741,12 @@ impl Bus for KafkaBus {
 
     async fn completions(
         &self,
-        topic: &str,
-        partition: i32,
+        reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError> {
-        self.tail(topic, vec![partition]).await
+        let partition = reply
+            .partition
+            .ok_or_else(|| BusError::new("missing Kafka reply partition"))?;
+        self.tail(&reply.topic, vec![partition]).await
     }
 
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {

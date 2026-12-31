@@ -13,11 +13,13 @@
 //! ```
 //!
 //! **Backpressure is the point of the queue.** A task is read only when one of
-//! the topic's `concurrency` slots is free. With `queue_size_threshold`, the
-//! processor reserves a ready server at or below the threshold before
-//! reading one task. All topics sharing the upstream share its reservations.
+//! the topic's `concurrency` slots is free. With `queue_size_threshold`, Kafka
+//! topics sharing an upstream share reservations for ready servers.
 //!
-//! **At-least-once.** An offset is committed only after the task's completion
+//! RabbitMQ generation queues use basic.get after a successful capacity probe.
+//! Only the DLQ worker and transient subscriptions use basic.consume.
+//!
+//! **At-least-once.** On Kafka, an offset is committed only after the task's completion
 //! has been acknowledged by the broker, and only up to the oldest unfinished
 //! task. A processor that dies loses nothing: its unfinished tasks run again
 //! elsewhere, unless the caller has given up by then, in which case they are
@@ -28,9 +30,15 @@
 //! answered with a timeout, so running the task again would produce a result
 //! that nobody can receive, and leaving it unacknowledged would hold back the
 //! offset commit for every task after it.
+//!
+//! When configured, an exhausted retry also requires a dead-letter receipt.
+//! Its publication is independent of how long the sender waits for a reply.
 
+mod journal;
+use journal::{Journal, State};
 pub mod jobs;
 pub mod publish;
+mod pull;
 pub mod upstream;
 
 use std::collections::HashMap;
@@ -44,7 +52,7 @@ use futures_util::FutureExt;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
-use crate::bus::{Bus, Consumer, Delivery, Producer, RecvError};
+use crate::bus::{Bus, Consumer, Delivery, Headers, OutRecord, Producer, RecvError};
 use crate::config::Config;
 use crate::config::loader::ENVELOPE_HEADROOM;
 use crate::config::model::RetryConfig;
@@ -54,13 +62,16 @@ use crate::observability::logging::Throttle;
 use crate::observability::metrics::{
     GaugeGuard, Metrics, ProcessorMetrics, TaskResult, TopicHandles,
 };
-use upstream::{Dispatch, Pool};
+use upstream::{Call, Dispatch, Pool};
 
 use publish::publish;
 struct Shared {
+    bus: Arc<dyn Bus>,
     instance: String,
     producer: Arc<dyn Producer>,
     max_response_bytes: usize,
+    dead_letter_topic: Option<Arc<str>>,
+    journal: Option<std::path::PathBuf>,
 }
 
 struct TopicRuntime {
@@ -69,14 +80,15 @@ struct TopicRuntime {
     concurrency: usize,
     request_timeout: Duration,
     retry: RetryConfig,
-    queue_size_threshold: Option<u64>,
     upstream: Arc<Pool>,
+    queue_size_threshold: Option<u64>,
     handles: Arc<TopicHandles>,
 }
 
 pub struct Processor {
     shared: Arc<Shared>,
     topics: Vec<Arc<TopicRuntime>>,
+    rabbitmq: bool,
     jobs: Option<Arc<jobs::JobsRuntime>>,
     bus: Arc<dyn Bus>,
     graceful: Duration,
@@ -164,14 +176,27 @@ impl Processor {
                 name: (*name).clone(),
                 group: format!("{}.{name}", config.processor.consumer_group),
                 concurrency: t.concurrency,
+                queue_size_threshold: config
+                    .processor
+                    .queue_size_threshold
+                    .or(config.rabbitmq.as_ref().map(|_| 0)),
                 request_timeout: t.request_timeout.0,
                 retry: t.retry.clone(),
-                queue_size_threshold: config.processor.queue_size_threshold,
                 upstream,
                 handles: processor_metrics.topics[name.as_str()].clone(),
             }));
         }
 
+        if let Some(dir) = &config.processor.retry_journal_dir {
+            anyhow::ensure!(
+                tokio::fs::metadata(dir).await?.is_dir(),
+                "retry journal must be a directory"
+            );
+        }
+        let mut wanted: Vec<String> = served.iter().map(|s| (*s).clone()).collect();
+        if let Some(dlq) = &config.processor.dead_letter_topic {
+            wanted.push(dlq.clone());
+        }
         let jobs = match &config.jobs {
             None => None,
             Some(j) => {
@@ -203,7 +228,6 @@ impl Processor {
             }
         };
 
-        let mut wanted: Vec<String> = served.iter().map(|s| (*s).clone()).collect();
         wanted.extend(config.jobs.iter().map(|j| j.topic.clone()));
         wait_for_topics(bus.as_ref(), &wanted, config.processor.startup_timeout.0)
             .await
@@ -211,8 +235,11 @@ impl Processor {
 
         Ok(Self {
             shared: Arc::new(Shared {
+                bus: bus.clone(),
                 instance: instance.to_string(),
                 producer: bus.producer(),
+                journal: config.processor.retry_journal_dir.clone(),
+                dead_letter_topic: config.processor.dead_letter_topic.as_deref().map(Arc::from),
                 // The completions topic's message limit is the real ceiling.
                 max_response_bytes: config.processor.max_response_bytes.as_usize().min(
                     config
@@ -223,6 +250,7 @@ impl Processor {
                 ),
             }),
             topics,
+            rabbitmq: config.rabbitmq.is_some(),
             jobs,
             bus,
             graceful: config.processor.graceful_shutdown.0,
@@ -256,7 +284,7 @@ impl Processor {
             // exist on its server.
             let consumer = self
                 .bus
-                .broadcast(&j.topic)
+                .job_calls(&j.topic, &self.shared.instance)
                 .await
                 .with_context(|| format!("reading {}", j.topic))?;
             self.shared
@@ -278,15 +306,25 @@ impl Processor {
                 shutdown.clone(),
             ));
         }
-        for t in &self.topics {
-            workers.spawn(run_topic(
-                t.clone(),
+        if self.rabbitmq {
+            workers.spawn(pull::run(
+                self.topics.clone(),
                 self.shared.clone(),
-                self.bus.clone(),
                 self.graceful,
                 self.consuming.clone(),
                 shutdown.clone(),
             ));
+        } else {
+            for t in &self.topics {
+                workers.spawn(run_topic(
+                    t.clone(),
+                    self.shared.clone(),
+                    self.bus.clone(),
+                    self.graceful,
+                    self.consuming.clone(),
+                    shutdown.clone(),
+                ));
+            }
         }
         while let Some(joined) = workers.join_next().await {
             joined.context("a topic worker panicked")??;
@@ -319,6 +357,7 @@ async fn run_topic(
         "consuming"
     );
 
+    let mut running = JoinSet::new();
     let slots = Arc::new(Semaphore::new(topic.concurrency));
     let stopped = wait_stop(shutdown);
     tokio::pin!(stopped);
@@ -331,14 +370,16 @@ async fn run_topic(
             _ = &mut stopped => break,
         };
         let delivery = tokio::select! {
-            r = topic.upstream.receive(consumer.as_ref(), topic.queue_size_threshold) => r,
+            biased;
             _ = &mut stopped => break,
+            r = topic.upstream.receive(consumer.as_ref(), topic.queue_size_threshold) => r,
         };
         match delivery {
             Ok((d, dispatch)) => {
                 pacer.reset();
                 let (topic, shared, consumer) = (topic.clone(), shared.clone(), consumer.clone());
-                tokio::spawn(async move {
+                while running.try_join_next().is_some() {}
+                running.spawn(async move {
                     run_task(&topic, &shared, consumer, d, dispatch).await;
                     drop(permit);
                 });
@@ -368,17 +409,15 @@ async fn run_topic(
             );
         }
     }
+    // Stop outstanding DLQ sends before leaving the group. No late ack after close.
+    running.shutdown().await;
     consumer.close().await;
     consuming.fetch_sub(1, Ordering::Relaxed);
     Ok(())
 }
 
-/// Run one task and acknowledge it. Acknowledging is unconditional: whatever
-/// happened (even a panic, or a completion that could not be delivered before
-/// the caller's deadline), the task is finished from the queue's point of view,
-/// because running it again would not turn out differently. The only tasks
-/// that are *not* acknowledged are those cut off by a shutdown or a crash,
-/// which is exactly when running them again is right.
+/// A failed publication must not advance the task offset. Shutdown can
+/// interrupt a pending dead letter after the normal grace period.
 async fn run_task(
     topic: &TopicRuntime,
     shared: &Shared,
@@ -388,26 +427,189 @@ async fn run_task(
 ) {
     let _inflight = GaugeGuard::new(&topic.handles.inflight);
     let (partition, offset) = (d.partition, d.offset);
-    if AssertUnwindSafe(handle(topic, shared, d, dispatch))
+    let journal = if let Some(dir) = &shared.journal {
+        match RequestEnvelope::from_delivery(&d) {
+            Ok(env) => Some(Journal::open(dir.clone(), env.id).await),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    if let Some(j) = &journal {
+        if let Some((record, from)) = j.pending() {
+            // No HTTP work remains. Keep the queue permit and journal lock,
+            // but let the server worker serve other lanes during DLQ retries.
+            drop(dispatch);
+            publish_dead_letter(shared, Some(j), record, from).await;
+            j.save(State::Done).await;
+            consumer.ack(partition, offset).await;
+            return;
+        }
+        if j.state == State::Done {
+            consumer.ack(partition, offset).await;
+            return;
+        }
+    }
+    // Keep terminal metadata outside the unwind boundary. A completion
+    // panic must not discard an exhausted reply or retry an ambiguous POST.
+    let mut progress = Progress {
+        journal: journal.as_ref(),
+        ..Default::default()
+    };
+    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress, dispatch))
         .catch_unwind()
         .await
         .is_err()
     {
-        tracing::error!(topic = %topic.name, partition, offset, "a task panicked; dropping it");
         topic.handles.result(TaskResult::Internal).inc();
+        tracing::error!(topic=%topic.name,partition,offset,"task panicked; treating as terminal");
+        if progress.dead_letter.is_none()
+            && let Some(dlq) = &shared.dead_letter_topic
+            && let Some((id, _)) = RequestEnvelope::salvage_reply(&d)
+        {
+            progress
+                .stage(dlq, id, &topic.name, &d, "processor_panic", 502)
+                .await;
+        }
     }
-    consumer.ack(partition, offset);
+    if let Some(record) = progress.dead_letter {
+        publish_dead_letter(shared, journal.as_ref(), record, None).await;
+    }
+    if let Some(j) = journal {
+        j.save(State::Done).await;
+    }
+    consumer.ack(partition, offset).await;
 }
 
-async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Dispatch) {
+/// Retry only the small metadata record, independently of the HTTP deadline.
+/// Keep the slot occupied while the broker is down to bound pending work.
+async fn publish_dead_letter(
+    shared: &Shared,
+    journal: Option<&Journal>,
+    mut record: OutRecord,
+    mut from: Option<i64>,
+) {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        if let Some(j) = journal
+            && shared.bus.retained_log()
+        {
+            use crate::bus::DeadLetterProbe;
+            // The request lock spans reconciliation, publication and Done.
+            // Save a lower bound BEFORE sending, not a receipt after sending.
+            record.partition = Some(0);
+            match shared.bus.probe_dead_letter(&record, from).await {
+                Ok(DeadLetterProbe::Present) => return,
+                Ok(DeadLetterProbe::Absent { next }) => {
+                    if from != Some(next) {
+                        j.save(State::Pending {
+                            topic: record.topic.to_string(),
+                            metadata: String::from_utf8(record.payload.to_vec())
+                                .expect("DLQ metadata is JSON"),
+                            timestamp_ms: record.timestamp_ms,
+                            scan_from: Some(next),
+                        })
+                        .await;
+                        from = Some(next);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(topic=%record.topic, %error, "cannot verify dead letter; withholding source ack");
+                    retry_delay(&mut delay).await;
+                    continue;
+                }
+            }
+        }
+        match shared.producer.send(record.clone()).await {
+            Ok(()) => {
+                if let Some(j) = journal
+                    && !shared.bus.retained_log()
+                {
+                    j.index(record.payload.to_vec()).await;
+                }
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(topic = %record.topic, %error, "retrying dead letter");
+                retry_delay(&mut delay).await;
+            }
+        }
+    }
+}
+
+async fn retry_delay(delay: &mut Duration) {
+    tokio::time::sleep(delay.mul_f64(0.8 + fastrand::f64() * 0.4)).await;
+    *delay = (*delay * 2).min(Duration::from_secs(5));
+}
+
+#[derive(Default)]
+struct Progress<'a> {
+    journal: Option<&'a Journal>,
+    attempts: u32,
+    dead_letter: Option<OutRecord>,
+}
+
+impl Progress<'_> {
+    async fn stage(
+        &mut self,
+        dlq: &Arc<str>,
+        id: uuid::Uuid,
+        source: &str,
+        d: &Delivery,
+        reason: &str,
+        status: u16,
+    ) {
+        let mut failure = serde_json::json!({
+            "id": id.to_string(),
+            "source_topic": source,
+            "reason": reason,
+            "status": status,
+            "attempts": self.attempts,
+        });
+        if d.partition == crate::bus::rabbit::AMQP_DELIVERY {
+            // Delivery tags belong to a single channel. They are never durable IDs.
+            failure["source_kind"] = "rabbitmq".into();
+        } else {
+            failure["partition"] = d.partition.into();
+            failure["offset"] = d.offset.into();
+        }
+        let metadata = failure.to_string();
+        let timestamp_ms = now_ms();
+        if let Some(j) = self.journal {
+            j.save(State::Pending {
+                topic: dlq.to_string(),
+                metadata: metadata.clone(),
+                scan_from: None,
+                timestamp_ms,
+            })
+            .await;
+        }
+        self.dead_letter = Some(OutRecord {
+            topic: dlq.clone(),
+            partition: None,
+            key: id.to_string().into(),
+            headers: Headers::default(),
+            payload: metadata.into(),
+            timestamp_ms,
+        });
+    }
+}
+
+async fn handle(
+    topic: &TopicRuntime,
+    shared: &Shared,
+    d: &Delivery,
+    progress: &mut Progress<'_>,
+    dispatch: Dispatch,
+) {
     let picked_ms = now_ms();
-    let env = match RequestEnvelope::from_delivery(&d) {
+    let env = match RequestEnvelope::from_delivery(d) {
         Ok(env) => env,
         Err(e) => {
             topic.handles.result(TaskResult::Invalid).inc();
             tracing::warn!(topic = %topic.name, partition = d.partition, offset = d.offset, error = %e, "discarding an invalid envelope");
             // If the caller can still be reached, tell it now rather than let it time out.
-            if let Some((id, reply)) = RequestEnvelope::salvage_reply(&d) {
+            if let Some((id, reply)) = RequestEnvelope::salvage_reply(d) {
                 let completion = Completion {
                     id,
                     reply_to: reply.instance.to_string(),
@@ -441,6 +643,18 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Di
     // inference time on a result that goes nowhere.
     let remaining_ms = env.deadline_ms - picked_ms;
     if remaining_ms <= 0 {
+        drop(dispatch);
+        // A crash after the last reservation can outlive the caller.
+        // Preserve the unknown outcome without dispatching an expired job.
+        if let Some(State::Running(used)) = progress.journal.map(|j| &j.state)
+            && *used >= topic.retry.max_attempts
+            && let Some(dlq) = &shared.dead_letter_topic
+        {
+            progress.attempts = *used;
+            progress
+                .stage(dlq, env.id, &topic.name, d, "attempt_outcome_unknown", 502)
+                .await;
+        }
         topic.handles.result(TaskResult::Expired).inc();
         tracing::debug!(id = %env.id, topic = %topic.name, late_ms = -remaining_ms, "skipping a request whose caller has gone");
         return;
@@ -455,10 +669,13 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Di
         .execute(
             dispatch,
             &env,
-            &topic.retry,
-            budget,
-            shared.max_response_bytes,
-            &topic.handles,
+            Call {
+                retry: &topic.retry,
+                budget,
+                max_response_bytes: shared.max_response_bytes,
+                metrics: &topic.handles,
+            },
+            progress,
         )
         .await;
     let exec = started.elapsed();
@@ -466,6 +683,12 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Di
 
     let exec_ms = Some(exec.as_millis() as u64);
     let attempts = result.attempts;
+    progress.attempts = attempts;
+    if let (Some((reason, status)), Some(dlq)) = (result.exhausted, &shared.dead_letter_topic) {
+        progress
+            .stage(dlq, env.id, &topic.name, d, reason, status)
+            .await;
+    }
     let completion = Completion {
         id: env.id,
         reply_to: env.reply.instance.to_string(),
@@ -522,5 +745,38 @@ async fn handle(topic: &TopicRuntime, shared: &Shared, d: Delivery, dispatch: Di
             topic.handles.result(TaskResult::CompletionLost).inc();
             tracing::error!(id = %env.id, topic = %topic.name, error = %e, "the task ran but its completion could not be delivered; giving it up");
         }
+    }
+}
+
+#[cfg(test)]
+mod rabbit_tests {
+    use super::*;
+    #[tokio::test]
+    async fn dead_letter_index_excludes_transport_tags_and_private_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::now_v7();
+        let journal = Journal::open(dir.path().to_owned(), id).await;
+        let mut progress = Progress {
+            journal: Some(&journal),
+            attempts: 3,
+            ..Default::default()
+        };
+        let mut headers = crate::bus::Headers::default();
+        headers.push("authorization", "secret");
+        let d = crate::bus::rabbit::decode(
+            crate::bus::rabbit::encode(id.to_string().as_bytes(), &headers, 1, b"private"),
+            1234,
+        )
+        .unwrap();
+        progress
+            .stage(&"failures".into(), id, "jobs", &d, "http_status", 503)
+            .await;
+        let data = progress.dead_letter.unwrap().payload;
+        journal.index(data.to_vec()).await;
+        let bytes = std::fs::read(dir.path().join(format!("{id}.letter"))).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            serde_json::json!({"source_kind":"rabbitmq","source_topic":"jobs","id":id.to_string(),"attempts":3,"status":503,"reason":"http_status"})
+        );
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-//! The message bus: the one layer that knows about Kafka.
+//! Message transport for RabbitMQ, Kafka and local tests.
 //!
 //! The sender and the processor talk to these traits only. [`kafka`] is the
 //! real thing (librdkafka, so Redpanda and Apache Kafka alike); [`memory`] is
@@ -15,6 +15,7 @@ pub mod admin;
 pub mod kafka;
 pub mod memory;
 pub mod offsets;
+pub mod rabbit;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -87,6 +88,9 @@ pub enum SendError {
     /// The client-side queue is full: the brokers are not keeping up.
     #[error("the producer queue is full")]
     QueueFull,
+    /// The broker explicitly returned this mandatory publication.
+    #[error("no queue is bound to this routing key")]
+    Unroutable,
     #[error("the message is larger than the broker or client allows")]
     TooLarge,
     #[error("{0}")]
@@ -132,6 +136,7 @@ pub trait Consumer: Send + Sync + 'static {
 
     /// Check for an already buffered record without parking a server
     /// reservation on an idle topic. Only valid for cancel-safe recv().
+    /// AMQP overrides this to await a definitive reply to basic.get.
     async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
         use futures_util::FutureExt;
         self.recv().now_or_never().transpose()
@@ -141,19 +146,41 @@ pub trait Consumer: Send + Sync + 'static {
     /// order: the committed position only advances past a record once it and
     /// everything before it has been acknowledged, so a record handled out of
     /// order never causes an earlier unfinished one to be skipped.
-    fn ack(&self, partition: i32, offset: i64);
+    async fn ack(&self, partition: i32, offset: i64);
 
     /// Commit what was acknowledged and leave the group.
     async fn close(&self);
+}
+
+/// A snapshot of the dedicated, single-partition dead-letter log.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeadLetterProbe {
+    Present,
+    Absent { next: i64 },
 }
 
 #[async_trait]
 pub trait Bus: Send + Sync + 'static {
     fn producer(&self) -> Arc<dyn Producer>;
 
+    /// Quorum queues cannot be searched by offset after acknowledgement.
+    fn retained_log(&self) -> bool {
+        true
+    }
+
+    /// With no cursor, capture the end before the first publication. On
+    /// recovery, verify the complete range from the stored cursor to that end.
+    /// An incomplete read must return an error, never Absent.
+    async fn probe_dead_letter(
+        &self,
+        record: &OutRecord,
+        from: Option<i64>,
+    ) -> Result<DeadLetterProbe, BusError>;
+
     /// Join consumer group `group` on a task topic: its partitions are shared
     /// among the group's members, and each record goes to exactly one of them.
-    /// `prefetch` is how many records the consumer should read ahead.
+    /// `prefetch` limits read-ahead for subscriptions. RabbitMQ generation
+    /// readers use individual pulls and ignore this hint.
     async fn tasks(
         &self,
         topic: &str,
@@ -161,19 +188,46 @@ pub trait Bus: Send + Sync + 'static {
         prefetch: usize,
     ) -> Result<Arc<dyn Consumer>, BusError>;
 
-    /// Read one partition of the completions topic, from its current end and
-    /// outside any group: it must see every completion on that partition and
-    /// share it with nobody.
-    async fn completions(&self, topic: &str, partition: i32)
-    -> Result<Arc<dyn Consumer>, BusError>;
+    /// Subscribe before sending requests. RabbitMQ binds the instance key;
+    /// Kafka tails the selected partition outside a consumer group.
+    async fn completions(
+        &self,
+        reply: &crate::envelope::ReplyAddress,
+    ) -> Result<Arc<dyn Consumer>, BusError>;
 
     /// Read every partition of a topic from its current end and outside any
     /// group: each reader sees every record sent from now on, so a record
     /// reaches all of them rather than one.
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError>;
 
+    /// Processors receive discovery broadcasts and their own status polls.
+    /// Kafka carries both on one topic and filters by the poll owner header.
+    async fn job_calls(&self, topic: &str, _instance: &str) -> Result<Arc<dyn Consumer>, BusError> {
+        self.broadcast(topic).await
+    }
+
     async fn partition_count(&self, topic: &str) -> Result<usize, BusError>;
 
     /// Which of `topics` do not exist.
     async fn missing_topics(&self, topics: &[String]) -> Result<Vec<String>, BusError>;
+}
+
+/// One transport per process. A failed AMQP channel invalidates delivery
+/// tags, so restart under supervision instead of reusing them on reconnect.
+pub async fn connect(
+    config: &crate::config::Config,
+    instance: &str,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<(Arc<dyn Bus>, Arc<kafka::Fatal>, tokio::task::JoinHandle<()>)> {
+    if config.rabbitmq.is_some() {
+        let bus = rabbit::RabbitBus::connect(config).await?;
+        let fatal = bus.fatal.clone();
+        let probe = bus.clone().monitor(stop);
+        Ok((bus, fatal, probe))
+    } else {
+        let bus = kafka::KafkaBus::connect(config, instance)?;
+        let fatal = bus.fatal();
+        let probe = bus.spawn_health_probe(stop);
+        Ok((bus, fatal, probe))
+    }
 }

@@ -422,12 +422,22 @@ mod queue_admission {
     }
 
     #[tokio::test]
-    async fn leave_work_in_kafka_until_a_compatible_server_has_an_empty_queue() {
+    async fn leave_work_in_the_broker_until_a_compatible_server_has_an_empty_queue() {
+        check_backlog_until_ready(false).await;
+    }
+
+    #[tokio::test]
+    async fn rabbitmq_leave_work_in_the_broker_until_a_compatible_server_has_an_empty_queue() {
+        check_backlog_until_ready(true).await;
+    }
+
+    async fn check_backlog_until_ready(rabbit: bool) {
         let a = Arc::new(AtomicUsize::new(1));
         let b = Arc::new(AtomicUsize::new(1));
         let first = server("a", a.clone()).await;
         let second = server("b", b.clone()).await;
         let h = Harness::builder()
+            .rabbit(rabbit)
             .processor(PROCESSOR)
             .upstreams(&format!(
                 "{{ mock: {{ url: '{}', additional_urls: ['{}'] }} }}",
@@ -509,10 +519,18 @@ mod queue_admission {
 
     #[tokio::test]
     async fn queue_size_threshold_is_inclusive_and_rechecked_after_each_submit() {
-        for limit in [0, 1, 2] {
+        for (rabbit, limit) in [
+            (false, 0),
+            (false, 1),
+            (false, 2),
+            (true, 0),
+            (true, 1),
+            (true, 2),
+        ] {
             let depth = Arc::new(AtomicUsize::new(limit + 1));
             let mock = server("a", depth.clone()).await;
             let h = Harness::builder()
+                .rabbit(rabbit)
                 .processor(&format!(
                     "{{ admin_listen: null, queue_size_threshold: {limit} }}"
                 ))
@@ -539,6 +557,15 @@ mod queue_admission {
 
     #[tokio::test]
     async fn unhealthy_or_missing_queue_data_never_grants_admission() {
+        check_invalid_probes(false).await;
+    }
+
+    #[tokio::test]
+    async fn rabbitmq_unhealthy_or_missing_queue_data_never_grants_admission() {
+        check_invalid_probes(true).await;
+    }
+
+    async fn check_invalid_probes(rabbit: bool) {
         let attempts = Arc::new(AtomicUsize::new(0));
         let probes = attempts.clone();
         let mock = MockInference::start(move |req| {
@@ -555,11 +582,18 @@ mod queue_admission {
         })
         .await;
         let h = Harness::builder()
+            .rabbit(rabbit)
             .processor(PROCESSOR)
             .mock(mock)
             .start()
             .await;
         assert_eq!(h.post("/x", "{}").await.text(), "accepted");
+        if rabbit {
+            let sent = h.bus.sent("image");
+            assert!(sent[0].headers.get("tt-reply-partition").is_none());
+            assert_eq!(sent[0].headers.get_str("tt-reply-to"), Some("test-sender"));
+            assert!(!h.metrics.render().contains("portal_sender_reply_partition"));
+        }
         let seen = h.mock.seen();
         let first = seen.iter().position(|r| r.method == Method::POST).unwrap();
         assert!(first >= 5);
@@ -567,6 +601,15 @@ mod queue_admission {
 
     #[tokio::test]
     async fn topics_sharing_a_server_cannot_use_the_same_empty_queue() {
+        check_shared_server(false).await;
+    }
+
+    #[tokio::test]
+    async fn rabbitmq_topics_sharing_a_server_cannot_use_the_same_empty_queue() {
+        check_shared_server(true).await;
+    }
+
+    async fn check_shared_server(rabbit: bool) {
         let mock = MockInference::start(|req| {
             if req.target == "/tt-liveness" {
                 return Answer::ok(READY);
@@ -575,6 +618,7 @@ mod queue_admission {
         })
         .await;
         let h = Harness::builder()
+            .rabbit(rabbit)
             .processor(PROCESSOR)
             .topics("{ image: { upstream: mock }, video: { upstream: mock } }")
             .routes("[ { match: { path: '/video' }, topic: video }, { topic: image } ]")
@@ -585,5 +629,174 @@ mod queue_admission {
         assert_eq!(a.status, StatusCode::OK);
         assert_eq!(b.status, StatusCode::OK);
         assert_eq!(h.mock.max_concurrent.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn empty_pull_requires_a_fresh_probe() {
+        let depth = Arc::new(AtomicUsize::new(0));
+        let h = Harness::builder()
+            .rabbit(true)
+            .processor(PROCESSOR)
+            .mock(server("a", depth.clone()).await)
+            .start()
+            .await;
+        h.eventually("empty polls recheck capacity", |h| h.mock.calls() >= 2)
+            .await;
+        depth.store(1, Ordering::SeqCst);
+        let before = h.mock.calls();
+        h.eventually("stale capacity discarded", |h| h.mock.calls() >= before + 2)
+            .await;
+        let (reply, ()) = tokio::join!(h.post("/x", "{}"), async {
+            h.eventually("busy server leaves request ready", |h| {
+                h.bus.backlog("image") == 1 && h.mock.calls() >= before + 4
+            })
+            .await;
+            assert!(h.bus.acked().is_empty());
+            depth.store(0, Ordering::SeqCst);
+        });
+        assert_eq!(reply.status, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn two_servers_can_dispatch_in_parallel_but_a_third_request_stays_queued() {
+        async fn slow() -> MockInference {
+            MockInference::start(|req| {
+                if req.target == "/tt-liveness" {
+                    Answer::ok(READY)
+                } else {
+                    Answer::ok("done").delay(Duration::from_millis(350))
+                }
+            })
+            .await
+        }
+        let a = slow().await;
+        let b = slow().await;
+        let h = Harness::builder()
+            .rabbit(true)
+            .processor(PROCESSOR)
+            .upstreams(&format!(
+                "{{ mock: {{ url: '{}', additional_urls: ['{}'] }} }}",
+                a.url(),
+                b.url()
+            ))
+            .mock(a)
+            .start()
+            .await;
+        let post = || h.post("/x", "{}");
+        let (x, y, z, ()) = tokio::join!(post(), post(), post(), async {
+            h.eventually("two submissions, one waiting", |h| {
+                let submitted =
+                    |m: &MockInference| m.seen().iter().any(|r| r.method == Method::POST);
+                submitted(&h.mock) && submitted(&b) && h.bus.backlog("image") == 1
+            })
+            .await;
+        });
+        for r in [x, y, z] {
+            assert_eq!(r.status, StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_a_slow_probe_without_fetching() {
+        let mock = MockInference::start(|_| Answer::ok(READY).delay(Duration::from_secs(5))).await;
+        let mut h = Harness::builder()
+            .rabbit(true)
+            .mock(mock)
+            .processor(PROCESSOR)
+            .start()
+            .await;
+        h.eventually("probe started", |h| h.mock.calls() > 0).await;
+        tokio::time::timeout(Duration::from_millis(750), h.shutdown_processors())
+            .await
+            .expect("shutdown must cancel the probe");
+        assert!(h.bus.acked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_worker_rotates_backlogged_queues_even_across_pool_aliases() {
+        let busy = Arc::new(AtomicUsize::new(1));
+        let depth = busy.clone();
+        let mock = MockInference::start(move |req| {
+            if req.target == "/tt-liveness" {
+                return Answer::ok(format!(
+                    r#"{{"model_ready":true,"queue_size":{}}}"#,
+                    depth.load(Ordering::SeqCst)
+                ));
+            }
+            Answer::ok("done").delay(Duration::from_millis(40))
+        })
+        .await;
+        let h = Harness::builder()
+            .rabbit(true)
+            .upstreams("{ a: {url: '{mock}'}, b: {url: '{mock}/'} }")
+            .topics("{ image: {upstream: a}, video: {upstream: b} }")
+            .routes("[ { match: { path: '/video' }, topic: video }, { topic: image } ]")
+            .mock(mock)
+            .start()
+            .await;
+        let (a, b, c, d, ()) = tokio::join!(
+            h.post("/image", "a"),
+            h.post("/image", "b"),
+            h.post("/video", "c"),
+            h.post("/video", "d"),
+            async {
+                h.eventually("all tasks queued", |h| {
+                    h.bus.backlog("image") == 2 && h.bus.backlog("video") == 2
+                })
+                .await;
+                busy.store(0, Ordering::SeqCst);
+            }
+        );
+        for r in [a, b, c, d] {
+            assert_eq!(r.status, StatusCode::OK);
+        }
+        let paths: Vec<_> = h
+            .mock
+            .seen()
+            .into_iter()
+            .filter(|r| r.method == Method::POST)
+            .map(|r| r.target)
+            .collect();
+        assert_eq!(paths.len(), 4);
+        assert!(paths.windows(2).all(|pair| pair[0] != pair[1]), "{paths:?}");
+        assert_eq!(h.mock.max_concurrent.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn workers_share_a_single_queue_concurrency_limit() {
+        async fn slow() -> MockInference {
+            MockInference::start(|req| {
+                if req.target == "/tt-liveness" {
+                    Answer::ok(READY)
+                } else {
+                    Answer::ok("done").delay(Duration::from_millis(250))
+                }
+            })
+            .await
+        }
+        let a = slow().await;
+        let b = slow().await;
+        let h = Harness::builder()
+            .rabbit(true)
+            .topics("{ image: {upstream: mock, concurrency: 1} }")
+            .upstreams(&format!(
+                "{{mock: {{url: '{}', additional_urls: ['{}']}}}}",
+                a.url(),
+                b.url()
+            ))
+            .mock(a)
+            .start()
+            .await;
+        let (x, y, ()) = tokio::join!(h.post("/x", "x"), h.post("/y", "y"), async {
+            let posted =
+                |m: &MockInference| m.seen().iter().filter(|r| r.method == Method::POST).count();
+            h.eventually("first dispatch", |h| posted(&h.mock) + posted(&b) > 0)
+                .await;
+            tokio::time::sleep(Duration::from_millis(70)).await;
+            assert_eq!(posted(&h.mock) + posted(&b), 1);
+            assert_eq!(h.bus.backlog("image"), 1);
+        });
+        assert_eq!(x.status, StatusCode::OK);
+        assert_eq!(y.status, StatusCode::OK);
     }
 }

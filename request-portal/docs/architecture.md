@@ -162,11 +162,13 @@ and its generation API are *jobs* instead: they answer `202` with an id at once 
 the server's own queue, polled at `/v1/jobs/{id}`. A submission releases its server reservation
 at acceptance. The topic slot stays occupied through completion publication and acknowledgement.
 
-When `processor.queue_size_threshold` is set, the processor checks `GET /tt-liveness` before
+With Kafka, setting `processor.queue_size_threshold` enables a `GET /tt-liveness` check before
 taking a generation task. A server must report `model_ready: true` and a queue size at or below
 the threshold. An empty Kafka poll releases the reservation before backoff. A connection refusal
 requires a fresh reservation within the remaining request budget. Without the threshold, the
 processor rotates through local servers and relies on HTTP responses for backpressure.
+With [RabbitMQ](../RABBITMQ.md), each worker checks its own server before pulling work,
+uses a default threshold of zero and keeps HTTP retries on that server.
 
 So the video lane is a **durable submit buffer** (an accepted request survives a restart of the
 sender, the brokers or the media server) and a **retry buffer** (a full job queue, or a model that
@@ -303,6 +305,11 @@ tests/                       memory-bus integration tests; shipped config and CL
 ```
 
 ## 9. Jobs: every processor answers for its own server
+
+The diagram below describes discovery. [RabbitMQ job routing](../RABBITMQ.md#job-calls-and-heartbeats)
+also supports direct status, download, cancel and delete calls to a cached processor.
+A targeted mutation timeout has an unknown outcome and must not trigger broadcast.
+
 
 **The problem.** An inference server keeps a job in its own memory: the job table and the result
 files die with the process. A call about a job has to be answered by the server that accepted it,
