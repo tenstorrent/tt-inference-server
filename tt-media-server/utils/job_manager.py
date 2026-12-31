@@ -87,6 +87,8 @@ class Job:
     job_metrics: list = field(default_factory=list)
     job_logs: list = field(default_factory=list)
     job_checkpoints: list = field(default_factory=list)
+    # Private to this job. Never include object keys in public metadata.
+    generation_outputs: Optional[list[dict]] = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.created_at is None:
@@ -341,6 +343,40 @@ class JobManager:
             if job:
                 return job.to_public_dict()
             return None
+
+    def save_generation_outputs(self, job_id: str, outputs: list[dict]) -> None:
+        """Keep the S3 manifest for the lifetime of the owning job."""
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            if (
+                job
+                and job.job_type == JobTypes.GENERATION.value
+                and not job.is_terminal()
+            ):
+                job.generation_outputs = outputs
+
+    def generation_outputs(self, job_id: str) -> Optional[list[dict]]:
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            return job.generation_outputs if job and job.is_completed() else None
+
+    def fail_missing_output(self, job_id: str) -> None:
+        """Preserve the original expiry when a local fallback disappears."""
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            if (
+                job_id in self._deleting_job_ids
+                or not job
+                or not job.is_completed()
+                or not job.generation_outputs
+            ):
+                return
+            job.status = JobStatus.FAILED
+            job.error = {
+                "code": "output_lost",
+                "message": "Generation output is no longer available",
+            }
+            self._sync_status_to_db(job)
 
     def get_job_result_path(
         self, job_id: str, org_id: Optional[str] = None

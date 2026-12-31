@@ -595,7 +595,7 @@ impl Consumer for KafkaConsumer {
         }
     }
 
-    fn ack(&self, partition: i32, offset: i64) {
+    async fn ack(&self, partition: i32, offset: i64) {
         let Some(tracker) = &self.tracker else { return };
         if let Some(done_through) = tracker.complete(partition, offset)
             && let Err(e) = self
@@ -626,6 +626,81 @@ impl Consumer for KafkaConsumer {
 
 #[async_trait]
 impl Bus for KafkaBus {
+    async fn probe_dead_letter(
+        &self,
+        record: &OutRecord,
+        from: Option<i64>,
+    ) -> Result<super::DeadLetterProbe, BusError> {
+        use super::DeadLetterProbe;
+        let producer = self.producer.clone();
+        let record = record.clone();
+        let timeout = self.metadata_timeout();
+        // Create a reader only for an uncertain send. Never join a group,
+        // store offsets, or use a reset policy that could silently skip data.
+        let reader = if from.is_some() {
+            let mut cc = completions_consumer_config(
+                &self.kafka,
+                &self.instance,
+                self.max_record_bytes,
+                &Self::env(),
+            )?;
+            cc.set("enable.auto.commit", "false")
+                .set("enable.auto.offset.store", "false")
+                .set("allow.auto.create.topics", "false")
+                .set("auto.offset.reset", "error")
+                .set("isolation.level", "read_committed");
+            Some(cc)
+        } else {
+            None
+        };
+        tokio::task::spawn_blocking(move || {
+            let topic = record.topic.as_ref();
+            let (low, high) = producer
+                .inner
+                .client()
+                .fetch_watermarks(topic, 0, timeout)
+                .map_err(BusError::new)?;
+            let mut cursor = from.unwrap_or(high);
+            if low < 0 || cursor < low || cursor > high {
+                return Err(BusError::new(format!(
+                    "DLQ history unavailable for {topic}[0] from {cursor} (retained {low}..{high})"
+                )));
+            }
+            if cursor == high {
+                return Ok(DeadLetterProbe::Absent { next: high });
+            }
+            let consumer: BaseConsumer = reader
+                .ok_or_else(|| BusError::new("missing DLQ reader"))?
+                .create()
+                .map_err(BusError::new)?;
+            let mut tpl = TopicPartitionList::new();
+            tpl.add_partition_offset(topic, 0, Offset::Offset(cursor))
+                .map_err(BusError::new)?;
+            consumer.assign(&tpl).map_err(BusError::new)?;
+            // The portal provisions an uncompacted, non-transactional DLQ.
+            // A gap, timeout or rebalance is not proof that a key is missing.
+            while cursor < high {
+                let message = consumer
+                    .poll(timeout)
+                    .ok_or_else(|| BusError::new("DLQ read timed out"))?
+                    .map_err(BusError::new)?;
+                if message.offset() != cursor {
+                    return Err(BusError::new("incomplete DLQ history"));
+                }
+                if message.key() == Some(record.key.as_ref()) {
+                    if message.payload() != Some(record.payload.as_ref()) {
+                        return Err(BusError::new("conflicting dead-letter metadata"));
+                    }
+                    return Ok(DeadLetterProbe::Present);
+                }
+                cursor += 1;
+            }
+            Ok(DeadLetterProbe::Absent { next: high })
+        })
+        .await
+        .map_err(BusError::new)?
+    }
+
     fn producer(&self) -> Arc<dyn Producer> {
         self.producer.clone()
     }
@@ -666,10 +741,12 @@ impl Bus for KafkaBus {
 
     async fn completions(
         &self,
-        topic: &str,
-        partition: i32,
+        reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError> {
-        self.tail(topic, vec![partition]).await
+        let partition = reply
+            .partition
+            .ok_or_else(|| BusError::new("missing Kafka reply partition"))?;
+        self.tail(&reply.topic, vec![partition]).await
     }
 
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {
@@ -711,6 +788,37 @@ impl Bus for KafkaBus {
     }
 }
 
+// A partition can briefly lose its leader between topic discovery and
+// startup. Resolve a concrete high watermark before allowing submissions.
+fn resolve_end(
+    timeout: Duration,
+    mut fetch: impl FnMut(Duration) -> Result<(i64, i64), KafkaError>,
+) -> Result<i64, KafkaError> {
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(50);
+    loop {
+        let remaining = timeout.saturating_sub(start.elapsed());
+        match fetch(remaining) {
+            Ok((_, high)) => return Ok(high),
+            Err(e) => {
+                if !matches!(
+                    e.rdkafka_error_code(),
+                    Some(
+                        RDKafkaErrorCode::NotLeaderForPartition
+                            | RDKafkaErrorCode::LeaderNotAvailable
+                    )
+                ) || timeout.saturating_sub(start.elapsed()) <= delay
+                {
+                    return Err(e);
+                }
+                tracing::warn!(error=%e, ?delay, "waiting for partition leader during startup");
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(500));
+            }
+        }
+    }
+}
+
 impl KafkaBus {
     /// A reader of `partitions` of `topic` that starts at their current ends
     /// and belongs to no group.
@@ -740,8 +848,7 @@ impl KafkaBus {
             let topic_owned = topic.to_string();
             let c = consumer.clone();
             let high = tokio::task::spawn_blocking(move || {
-                c.fetch_watermarks(&topic_owned, partition, timeout)
-                    .map(|(_, high)| high)
+                resolve_end(timeout, |left| c.fetch_watermarks(&topic_owned, partition, left))
             })
             .await
             .map_err(BusError::new)?
@@ -771,6 +878,46 @@ mod tests {
     use super::*;
     use crate::config::loader::parse_with_env;
     use crate::config::{Mode, model::Config};
+
+    #[test]
+    fn resolve_end_survives_leader_change() {
+        let mut calls = 0;
+        let end = resolve_end(Duration::from_secs(3), |left| {
+            calls += 1;
+            assert!(left <= Duration::from_secs(3));
+            if calls == 1 {
+                Err(KafkaError::MetadataFetch(
+                    RDKafkaErrorCode::NotLeaderForPartition,
+                ))
+            } else {
+                Ok((1, 42))
+            }
+        })
+        .unwrap();
+        assert_eq!((end, calls), (42, 2));
+    }
+    #[test]
+    fn resolve_end_does_not_retry_permanent_errors_or_exceed_budget() {
+        for (code, budget) in [
+            (
+                RDKafkaErrorCode::UnknownTopicOrPartition,
+                Duration::from_secs(3),
+            ),
+            (
+                RDKafkaErrorCode::LeaderNotAvailable,
+                Duration::from_millis(5),
+            ),
+        ] {
+            let mut calls = 0;
+            let error = resolve_end(budget, |_| {
+                calls += 1;
+                Err(KafkaError::MetadataFetch(code))
+            })
+            .unwrap_err();
+            assert_eq!(error.rdkafka_error_code(), Some(code));
+            assert_eq!(calls, 1);
+        }
+    }
 
     fn config(kafka: &str) -> Config {
         let yaml = format!(

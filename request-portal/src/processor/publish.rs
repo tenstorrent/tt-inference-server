@@ -172,7 +172,7 @@ mod tests {
     fn reply() -> ReplyAddress {
         ReplyAddress {
             topic: "completions".into(),
-            partition: 0,
+            partition: Some(0),
             instance: "sender".into(),
         }
     }

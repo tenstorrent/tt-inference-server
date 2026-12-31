@@ -3,8 +3,9 @@
 
 //! Calls about a job that exists, on the processor.
 //!
-//! The jobs topic is read whole by every processor: a call about a job
-//! reaches all of them, and each checks its local media servers. A call for one job is preceded by the route's probe, a read-only
+//! Discovery reaches every processor. RabbitMQ delivers a targeted job call
+//! to the owner's queue only. Kafka readers filter polls by processor ID.
+//! A call for one job is preceded by the route's probe, a read-only
 //! request that tells whether this server holds the job; only the server that
 //! does is sent the call itself, so a cancel or a delete never reaches a
 //! server it is not for. Every processor reports a [`Verdict`], and the sender
@@ -27,7 +28,7 @@ use http::Method;
 use tokio::sync::{Semaphore, watch};
 
 use super::publish::publish;
-use super::upstream::{CallResult, Pool};
+use super::upstream::{Call, CallResult, Dispatch, Pool};
 use super::{Shared, TopicHandles};
 use crate::bus::{Consumer, Delivery, RecvError};
 use crate::config::model::RetryConfig;
@@ -228,15 +229,19 @@ impl LocalOwners {
 impl JobsRuntime {
     async fn ask(&self, index: usize, env: &RequestEnvelope, shared: &Shared) -> CallResult {
         let left = Duration::from_millis((env.deadline_ms - now_ms()).max(0) as u64);
-        super::upstream::Upstream::execute(
-            std::iter::once(&self.upstream.servers[index]),
-            env,
-            &self.once,
-            left,
-            shared.max_response_bytes,
-            &self.handles,
-        )
-        .await
+        self.upstream
+            .execute(
+                Dispatch::Owner(index),
+                env,
+                Call {
+                    retry: &self.once,
+                    budget: left,
+                    max_response_bytes: shared.max_response_bytes,
+                    metrics: &self.handles,
+                },
+                &mut super::Progress::default(),
+            )
+            .await
     }
 
     async fn resolve(
@@ -270,32 +275,31 @@ impl JobsRuntime {
                 verdict_of(r)
             }
         };
-        let cacheable =
-            count > 1 && probe.is_none() && env.method == Method::GET && self.hints.capacity > 0;
+        // Use the status path as the lookup key even for /cancel and
+        // /download. A cached server still has to pass the read-only probe.
+        let cacheable = count > 1 && request.method == Method::GET && self.hints.capacity > 0;
         let key = cacheable.then(|| {
             (
                 env.route.clone().unwrap_or_default(),
-                env.path.trim_end_matches('/').to_owned(),
+                request.path.trim_end_matches('/').to_owned(),
             )
         });
-        // A targeted miss is never used as a final 404. The sender retries
-        // without POLL_OWNER, bypassing both levels of cache.
-        if targeted
-            && let Some(key) = &key
-            && let Some(i) = self.hints.get(key)
-        {
-            let r = self.ask(i, env, shared).await;
+        // A targeted miss triggers fresh discovery without either hint.
+        let local = if targeted {
+            key.as_ref().and_then(|key| self.hints.get(key))
+        } else {
+            None
+        };
+        if let Some(i) = local.or_else(|| (count == 1).then_some(0)) {
+            let r = self.ask(i, request, shared).await;
             let v = classify(&r);
-            if !matches!(v, Verdict::Owner | Verdict::Denied) {
+            if let Some(key) = &key
+                && !matches!(v, Verdict::Owner | Verdict::Denied)
+            {
                 self.hints.entries.lock().unwrap().remove(key);
             }
-            return (r, v);
-        }
-        if count == 1 {
-            let r = self.ask(0, request, shared).await;
-            let v = classify(&r);
             return if v == Verdict::Owner && probe.is_some() {
-                (self.ask(0, env, shared).await, v)
+                (self.ask(i, env, shared).await, v)
             } else {
                 (r, v)
             };
@@ -309,7 +313,9 @@ impl JobsRuntime {
             let v = classify(&r);
             match v {
                 Verdict::Owner => {
-                    if let Some(key) = key {
+                    if probe.is_none()
+                        && let Some(key) = key
+                    {
                         self.hints.put(key, i);
                     }
                     if probe.is_some() {

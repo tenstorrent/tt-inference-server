@@ -109,6 +109,21 @@ impl Metrics {
         }
     }
 
+    pub(crate) fn set_reply_partition(&self, partition: i32) {
+        let f = self
+            .sender
+            .get_or_init(|| SenderFamilies::register(&self.registry));
+        f.reply_partition
+            .get_or_init(|| {
+                gauge(
+                    &self.registry,
+                    "portal_sender_reply_partition",
+                    "The Kafka partition this sender reads.",
+                )
+            })
+            .set(i64::from(partition));
+    }
+
     pub fn render(&self) -> String {
         let mut buf = Vec::new();
         TextEncoder::new()
@@ -221,7 +236,6 @@ pub struct SenderMetrics {
     pub completion_lag: Histogram,
     rejections: IntCounterVec,
     completions: IntCounterVec,
-    pub reply_partition: IntGauge,
     pub processors: IntGauge,
     job_calls: IntCounterVec,
 }
@@ -271,7 +285,7 @@ struct SenderFamilies {
     completion_lag: Histogram,
     rejections: IntCounterVec,
     completions: IntCounterVec,
-    reply_partition: IntGauge,
+    reply_partition: OnceLock<IntGauge>,
     processors: IntGauge,
     job_calls: IntCounterVec,
 }
@@ -341,11 +355,7 @@ impl SenderFamilies {
                 "Records read from the completions topic, by what became of them.",
                 &["result"],
             ),
-            reply_partition: gauge(
-                r,
-                "portal_sender_reply_partition",
-                "The partition of the completions topic this sender reads.",
-            ),
+            reply_partition: OnceLock::new(),
             cache_events: counter_vec(
                 r,
                 "portal_sender_owner_cache_events_total",
@@ -421,7 +431,6 @@ impl SenderMetrics {
             completion_lag: f.completion_lag.clone(),
             rejections: f.rejections.clone(),
             completions: f.completions.clone(),
-            reply_partition: f.reply_partition.clone(),
             processors: f.processors.clone(),
             job_calls: f.job_calls.clone(),
         }

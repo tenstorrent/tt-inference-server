@@ -30,6 +30,7 @@ const TASK_PARTITIONS: usize = 4;
 
 #[derive(Clone)]
 pub struct MemoryBus {
+    queue_mode: bool,
     inner: Arc<Inner>,
 }
 
@@ -50,6 +51,7 @@ struct Inner {
 struct Faults {
     fail_next: Vec<SendError>,
     fail_next_completions: Vec<SendError>,
+    panic_completion: bool,
     drop_completions: bool,
     known_topics: Option<HashSet<String>>,
     task_send_delay: Duration,
@@ -79,11 +81,18 @@ impl TaskTopic {
 }
 
 impl MemoryBus {
+    /// Model competing consumers without a retained source log.
+    pub fn queue_mode(mut self, enabled: bool) -> Self {
+        self.queue_mode = enabled;
+        self
+    }
+
     pub fn new(completions_topic: &str, completion_partitions: usize) -> Self {
         let (replies, reply_offsets) = (0..completion_partitions)
             .map(|_| (broadcast::channel(65_536).0, AtomicI64::new(0)))
             .unzip();
         Self {
+            queue_mode: false,
             inner: Arc::new(Inner {
                 completions_topic: completions_topic.to_string(),
                 completion_partitions,
@@ -145,6 +154,11 @@ impl MemoryBus {
         self.inner.faults.lock().unwrap().task_send_delay = delay;
     }
 
+    /// Inject a one-shot panic before the broker accepts a completion.
+    pub fn panic_next_completion(&self) {
+        self.inner.faults.lock().unwrap().panic_completion = true;
+    }
+
     /// Accept completions but never deliver them (a lost reply path).
     pub fn drop_completions(&self, drop: bool) {
         self.inner.faults.lock().unwrap().drop_completions = drop;
@@ -191,6 +205,10 @@ impl Producer for MemoryBus {
         let is_completion = *rec.topic == *inner.completions_topic;
         let stall = {
             let mut faults = inner.faults.lock().unwrap();
+            if is_completion && std::mem::take(&mut faults.panic_completion) {
+                drop(faults);
+                panic!("injected completion panic");
+            }
             if !faults.fail_next.is_empty() {
                 return Err(faults.fail_next.remove(0));
             }
@@ -211,14 +229,26 @@ impl Producer for MemoryBus {
         }
 
         let mut d = Delivery {
-            partition: 0,
+            partition: if self.queue_mode {
+                super::rabbit::AMQP_DELIVERY
+            } else {
+                0
+            },
             offset: 0,
             timestamp_ms: Some(rec.timestamp_ms),
             key: Some(rec.key.clone()),
             headers: rec.headers.clone(),
             payload: rec.payload.clone(),
         };
-        if is_completion {
+        if is_completion && self.queue_mode {
+            let instance = rec
+                .headers
+                .get_str(crate::envelope::key::REPLY_TO)
+                .unwrap_or_default();
+            let key = super::rabbit::instance_key(&rec.topic, instance)
+                .map_err(|e| SendError::Failed(e.into()))?;
+            let _ = self.cast(&key).tx.send(d.clone());
+        } else if is_completion {
             let p = rec.partition.unwrap_or(0).max(0) as usize % inner.completion_partitions;
             d.partition = p as i32;
             d.offset = inner.reply_offsets[p].fetch_add(1, Ordering::Relaxed);
@@ -226,7 +256,17 @@ impl Producer for MemoryBus {
             let _ = inner.replies[p].send(d.clone());
         } else if let Some(cast) = {
             let casts = inner.casts.lock().unwrap();
-            casts.get(&*rec.topic).cloned()
+            if self.queue_mode && casts.contains_key(&*rec.topic) {
+                let key = super::rabbit::job_key(&rec.topic, &rec.headers)
+                    .map_err(|e| SendError::Failed(e.into()))?;
+                let target = casts.get(&key).ok_or(SendError::Unroutable)?;
+                if key != rec.topic.as_ref() && target.tx.receiver_count() == 0 {
+                    return Err(SendError::Unroutable);
+                }
+                Some(target.clone())
+            } else {
+                casts.get(&*rec.topic).cloned()
+            }
         } {
             d.offset = cast.next_offset.fetch_add(1, Ordering::Relaxed);
             let _ = cast.tx.send(d.clone());
@@ -248,6 +288,9 @@ impl Producer for MemoryBus {
                 next[p] += 1;
                 o
             };
+            if self.queue_mode {
+                d.partition = super::rabbit::AMQP_DELIVERY;
+            }
             t.tx.send(d.clone())
                 .map_err(|_| SendError::Failed("topic closed".into()))?;
         }
@@ -280,7 +323,7 @@ impl Consumer for MemoryTasks {
             .ok_or(RecvError::Closed)
     }
 
-    fn ack(&self, partition: i32, offset: i64) {
+    async fn ack(&self, partition: i32, offset: i64) {
         self.bus
             .acked
             .lock()
@@ -288,6 +331,23 @@ impl Consumer for MemoryTasks {
             .push((self.name.clone(), partition, offset));
     }
 
+    async fn close(&self) {}
+}
+
+struct MemoryJobCalls {
+    shared: Arc<dyn Consumer>,
+    targeted: Arc<dyn Consumer>,
+}
+
+#[async_trait]
+impl Consumer for MemoryJobCalls {
+    async fn recv(&self) -> Result<Delivery, RecvError> {
+        tokio::select! {
+            d = self.shared.recv() => d,
+            d = self.targeted.recv() => d,
+        }
+    }
+    async fn ack(&self, _: i32, _: i64) {}
     async fn close(&self) {}
 }
 
@@ -307,13 +367,47 @@ impl Consumer for MemoryReplies {
         }
     }
 
-    fn ack(&self, _partition: i32, _offset: i64) {}
+    async fn ack(&self, _partition: i32, _offset: i64) {}
 
     async fn close(&self) {}
 }
 
 #[async_trait]
 impl Bus for MemoryBus {
+    fn retained_log(&self) -> bool {
+        !self.queue_mode
+    }
+    async fn probe_dead_letter(
+        &self,
+        record: &OutRecord,
+        from: Option<i64>,
+    ) -> Result<super::DeadLetterProbe, BusError> {
+        let sent = self.sent(&record.topic);
+        let next = sent
+            .iter()
+            .filter(|r| r.partition == 0)
+            .map(|r| r.offset + 1)
+            .max()
+            .unwrap_or(0);
+        if let Some(start) = from {
+            if !(0..=next).contains(&start) {
+                return Err(BusError::new("invalid dead-letter cursor"));
+            }
+            for r in sent
+                .iter()
+                .filter(|r| r.partition == 0 && r.offset >= start)
+            {
+                if r.key.as_ref() == Some(&record.key) {
+                    if r.payload != record.payload {
+                        return Err(BusError::new("conflicting dead-letter metadata"));
+                    }
+                    return Ok(super::DeadLetterProbe::Present);
+                }
+            }
+        }
+        Ok(super::DeadLetterProbe::Absent { next })
+    }
+
     fn producer(&self) -> Arc<dyn Producer> {
         Arc::new(self.clone())
     }
@@ -333,9 +427,16 @@ impl Bus for MemoryBus {
 
     async fn completions(
         &self,
-        topic: &str,
-        partition: i32,
+        reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError> {
+        let topic = reply.topic.as_ref();
+        if self.queue_mode {
+            let key = super::rabbit::instance_key(topic, &reply.instance).map_err(BusError::new)?;
+            return self.broadcast(&key).await;
+        }
+        let partition = reply
+            .partition
+            .ok_or_else(|| BusError::new("missing Kafka reply partition"))?;
         if topic != self.inner.completions_topic {
             return Err(BusError::new(format!(
                 "{topic} is not the completions topic"
@@ -355,6 +456,18 @@ impl Bus for MemoryBus {
     async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError> {
         Ok(Arc::new(MemoryReplies {
             rx: tokio::sync::Mutex::new(self.cast(topic).tx.subscribe()),
+        }))
+    }
+
+    async fn job_calls(&self, topic: &str, instance: &str) -> Result<Arc<dyn Consumer>, BusError> {
+        let shared = self.broadcast(topic).await?;
+        if !self.queue_mode {
+            return Ok(shared);
+        }
+        let key = super::rabbit::instance_key(topic, instance).map_err(BusError::new)?;
+        Ok(Arc::new(MemoryJobCalls {
+            shared,
+            targeted: self.broadcast(&key).await?,
         }))
     }
 
@@ -397,6 +510,20 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_topic_never_waits_during_an_admission_poll() {
+        let bus = MemoryBus::new("done", 1);
+        let idle = bus.tasks("idle", "g", 1).await.unwrap();
+        let busy = bus.tasks("busy", "g", 1).await.unwrap();
+        bus.send(record("busy", "1", None)).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(idle.poll_task().await.unwrap().is_none());
+        assert!(busy.poll_task().await.unwrap().is_some());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        bus.send(record("idle", "2", None)).await.unwrap();
+        assert!(idle.poll_task().await.unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn a_task_goes_to_exactly_one_of_the_competing_consumers() {
         let bus = MemoryBus::new("done", 4);
@@ -429,12 +556,37 @@ mod tests {
         }
     }
 
+    fn address(partition: Option<i32>, instance: &str) -> crate::envelope::ReplyAddress {
+        crate::envelope::ReplyAddress {
+            topic: "done".into(),
+            partition,
+            instance: instance.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn rabbit_replies_reach_only_the_addressed_sender() {
+        let bus = MemoryBus::new("done", 1).queue_mode(true);
+        let a = bus.completions(&address(None, "sender-a")).await.unwrap();
+        let b = bus.completions(&address(None, "sender-b")).await.unwrap();
+        for name in ["sender-a", "sender-b"] {
+            let mut reply = record("done", name, None);
+            reply.headers.push(
+                crate::envelope::key::REPLY_TO,
+                Bytes::from_static(name.as_bytes()),
+            );
+            bus.send(reply).await.unwrap();
+        }
+        assert_eq!(a.recv().await.unwrap().payload, "payload-sender-a");
+        assert_eq!(b.recv().await.unwrap().payload, "payload-sender-b");
+    }
+
     #[tokio::test]
     async fn completions_reach_every_reader_of_that_partition_only() {
         let bus = MemoryBus::new("done", 4);
-        let a = bus.completions("done", 2).await.unwrap();
-        let b = bus.completions("done", 2).await.unwrap();
-        let other = bus.completions("done", 3).await.unwrap();
+        let a = bus.completions(&address(Some(2), "sender")).await.unwrap();
+        let b = bus.completions(&address(Some(2), "sender")).await.unwrap();
+        let other = bus.completions(&address(Some(3), "sender")).await.unwrap();
         bus.send(record("done", "k", Some(2))).await.unwrap();
         assert_eq!(a.recv().await.unwrap().payload, "payload-k");
         assert_eq!(b.recv().await.unwrap().payload, "payload-k");
@@ -459,7 +611,7 @@ mod tests {
     async fn a_reader_only_sees_what_is_sent_after_it_started() {
         let bus = MemoryBus::new("done", 2);
         bus.send(record("done", "early", Some(0))).await.unwrap();
-        let late = bus.completions("done", 0).await.unwrap();
+        let late = bus.completions(&address(Some(0), "sender")).await.unwrap();
         bus.send(record("done", "later", Some(0))).await.unwrap();
         assert_eq!(late.recv().await.unwrap().payload, "payload-later");
     }
