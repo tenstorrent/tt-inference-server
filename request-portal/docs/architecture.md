@@ -159,12 +159,16 @@ Backpressure works on whatever a processor's slot is held for. For a call that l
 the work (tt-media-server's `/v1/images/...`), that is the work, and `concurrency` is how many
 requests the server runs at once. Its video endpoints (unless it runs with `USE_ASYNC_VIDEO=false`)
 and its generation API are *jobs* instead: they answer `202` with an id at once and render in
-the server's own queue, polled at `/v1/jobs/{id}`. A slot there is held only until the job is
-accepted, so `concurrency` caps how many submissions are in flight, not how many videos render,
-and the backlog builds up in the server's job queue (5,000 jobs, `max_queue_size`) rather than
-in the broker. The portal notices only when that queue answers 429 or 503 with a `Retry-After`:
-it then waits that long, retries, and holds the slot until the route's timeout, after which the
-caller gets the server's own answer.
+the server's own queue, polled at `/v1/jobs/{id}`. A submission releases its server reservation
+at acceptance. The topic slot stays occupied through completion publication and acknowledgement.
+
+With Kafka, setting `processor.queue_size_threshold` enables a `GET /tt-liveness` check before
+taking a generation task. A server must report `model_ready: true` and a queue size at or below
+the threshold. An empty Kafka poll releases the reservation before backoff. A connection refusal
+requires a fresh reservation within the remaining request budget. Without the threshold, the
+processor rotates through local servers and relies on HTTP responses for backpressure.
+With [RabbitMQ](../RABBITMQ.md), each worker checks its own server before pulling work,
+uses a default threshold of zero and keeps HTTP retries on that server.
 
 So the video lane is a **durable submit buffer** (an accepted request survives a restart of the
 sender, the brokers or the media server) and a **retry buffer** (a full job queue, or a model that

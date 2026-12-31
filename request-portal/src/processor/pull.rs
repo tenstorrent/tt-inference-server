@@ -3,7 +3,7 @@
 
 //! RabbitMQ generation scheduling. Only the worker owning an endpoint can
 //! submit to it. A worker never has more than one HTTP submission in progress.
-use super::{Shared, TopicRuntime, run_task, upstream::Assignment};
+use super::{Shared, TopicRuntime, run_task, upstream::Dispatch};
 use crate::bus::{Consumer, RecvError};
 use crate::lifecycle::wait_stop;
 use anyhow::{Context, Result, bail};
@@ -151,14 +151,14 @@ async fn serve(lanes: &[Lane], shared: &Arc<Shared>, running: &mut JoinSet<()>) 
             cursor = (current + 1) % lanes.len();
             idle = Duration::from_millis(10);
             let (release, released) = oneshot::channel();
-            let assignment = Assignment::Worker {
+            let dispatch = Dispatch::Worker {
                 index: lane.index,
                 _done: release,
             };
             let (topic, consumer, shared) =
                 (lane.topic.clone(), lane.reader.clone(), shared.clone());
             running.spawn(async move {
-                run_task(&topic, &shared, consumer, delivery, Some(assignment)).await;
+                run_task(&topic, &shared, consumer, delivery, dispatch).await;
                 drop(permit);
             });
             // Only this worker may choose the next request for this server.

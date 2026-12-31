@@ -16,6 +16,7 @@ from utils.model_naming import slugify_name_parts
 from workflow_module.engine_types import ReportCheckTypes
 from workflow_module.target_pack import get_target_pack
 
+from ..agentic.solve_audit import SolveAudit, UnauditableTrial, audit_trial
 from .base import LLMResultParser
 
 
@@ -31,11 +32,20 @@ class AgenticEvalParser(LLMResultParser):
         limit_mode: Any = None,
         priority: str = "must",
         score_all_trials: bool = False,
+        n_expected_trials: Optional[int] = None,
+        solve_audit: Optional[SolveAudit] = None,
     ) -> None:
         self.task_name = task_name
         # See HarborEvalConfig.score_all_trials: rescore from the per-trial
         # result.json files next to result_path.
         self.score_all_trials = score_all_trials
+        # HarborEvalConfig.score_requested_tasks: the trials the run asked for.
+        # Scored like score_all_trials, over at least this many trials, so a
+        # requested task that never ran counts as not solved.
+        self.n_expected_trials = n_expected_trials
+        # HarborEvalConfig.audit_solves: rescore from the trials, counting a
+        # rewarded trial only when the automatic solve audit finds nothing.
+        self.solve_audit = solve_audit
         self.score = score
         self.result_path = result_path
         # EvalLimitMode (or None). Under --ci-mode the accuracy check compares
@@ -49,8 +59,17 @@ class AgenticEvalParser(LLMResultParser):
 
     def parse(self, raw: Mapping[str, Any], *, device: str = "") -> Block:
         metrics = extract_harbor_metrics(raw)
-        if self.score_all_trials and self.result_path is not None:
-            metrics.update(score_all_harbor_trials(self.result_path.parent, raw))
+        if (
+            self.score_all_trials or self.n_expected_trials or self.solve_audit
+        ) and self.result_path is not None:
+            metrics.update(
+                score_all_harbor_trials(
+                    self.result_path.parent,
+                    raw,
+                    n_expected=self.n_expected_trials,
+                    solve_audit=self.solve_audit,
+                )
+            )
         targets: Dict[str, Any] = {"task_name": self.task_name}
         if device:
             targets["device"] = device
@@ -84,7 +103,9 @@ class AgenticEvalParser(LLMResultParser):
             ),
         )
 
-    def failure_block(self, *, return_code: int, device: str = "") -> Block:
+    def failure_block(
+        self, *, return_code: int, device: str = "", error: Optional[str] = None
+    ) -> Block:
         targets: Dict[str, Any] = {"task_name": self.task_name}
         if device:
             targets["device"] = device
@@ -99,6 +120,7 @@ class AgenticEvalParser(LLMResultParser):
                 score=self.score,
                 metrics={},
                 success=False,
+                error=error,
                 subprocess_rc=return_code,
                 priority=self.priority,
             ),
@@ -185,6 +207,11 @@ def _attach_harbor_targets(targets: Dict[str, Any], metrics: Mapping[str, Any]) 
         "n_unrewarded",
         "harbor_accuracy",
         "harbor_n_trials",
+        "n_requested_trials",
+        "n_trials_found",
+        "n_resolved_before_audit",
+        "audit_disqualified",
+        "audit_unverified",
     ):
         if key in metrics:
             targets[key] = metrics[key]
@@ -205,7 +232,12 @@ def extract_harbor_metrics(raw: Mapping[str, Any]) -> Dict[str, Any]:
     return metrics
 
 
-def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, Any]:
+def score_all_harbor_trials(
+    job_dir: Path,
+    raw: Mapping[str, Any],
+    n_expected: Optional[int] = None,
+    solve_audit: Optional[SolveAudit] = None,
+) -> Dict[str, Any]:
     """Accuracy over every trial in a Harbor job dir, unrewarded trials as 0.
 
     Reads ``<job_dir>/<trial>/result.json`` (Harbor's per-trial results) and
@@ -214,9 +246,25 @@ def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, 
     wrote a result also counts as 0. Harbor's own summary is kept under
     ``harbor_accuracy`` / ``harbor_n_trials`` for comparison. Returns {} when no
     trial results are found, leaving Harbor's summary in place.
+
+    *n_expected* (the trials the run asked for) raises the denominator further,
+    so a requested task Harbor never ran counts as 0 too; with it, a job with
+    no trial results scores 0 instead of falling back to Harbor's summary.
+
+    *solve_audit* (HarborEvalConfig.audit_solves) counts a rewarded trial as 0
+    when the automatic solve audit (llm_module/agentic/solve_audit.py) finds a
+    command that disqualifies it. ``n_resolved_before_audit`` keeps the
+    verifier's count and ``audit_disqualified`` maps each such trial to its
+    reasons. A rewarded trial whose command log cannot be audited (missing,
+    truncated or empty ``agent/trajectory.json``) is unverified: it counts 0
+    too and is listed in ``audit_unverified`` with the reason. ``accuracy`` and
+    ``n_resolved`` are the audited values.
     """
     rewards: List[float] = []
     n_found = 0
+    n_rewarded_raw = 0
+    disqualified: Dict[str, List[str]] = {}
+    unverified: Dict[str, str] = {}
     for path in sorted(job_dir.glob("*/result.json")):
         try:
             trial = json.loads(path.read_text(encoding="utf-8"))
@@ -228,14 +276,32 @@ def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, 
         verifier = trial.get("verifier_result") or {}
         reward = (verifier.get("rewards") or {}).get("reward")
         if isinstance(reward, (int, float)) and not isinstance(reward, bool):
+            if reward > 0:
+                n_rewarded_raw += 1
+            if reward > 0 and solve_audit is not None:
+                try:
+                    reasons = audit_trial(
+                        path.parent,
+                        task_name=str(trial.get("task_name") or trial["trial_name"]),
+                        audit=solve_audit,
+                    )
+                except UnauditableTrial as unauditable:
+                    unverified[str(trial["trial_name"])] = str(unauditable)
+                    reward = 0.0
+                else:
+                    if reasons:
+                        disqualified[str(trial["trial_name"])] = reasons
+                        reward = 0.0
             rewards.append(float(reward))
-    if not n_found:
+    if not n_found and not n_expected:
         return {}
 
     n_total = raw.get("n_total_trials")
     if not isinstance(n_total, int) or isinstance(n_total, bool):
         n_total = 0
-    n_total = max(n_total, n_found)
+    n_total = max(n_total, n_found, n_expected or 0)
+    if not n_total:
+        return {}
     accuracy = sum(rewards) / n_total
 
     summary = _extract_harbor_summary_metrics(raw)
@@ -246,6 +312,13 @@ def score_all_harbor_trials(job_dir: Path, raw: Mapping[str, Any]) -> Dict[str, 
         "n_resolved": sum(1 for r in rewards if r > 0),
         "n_unrewarded": n_total - len(rewards),
     }
+    if n_expected:
+        metrics["n_requested_trials"] = n_expected
+        metrics["n_trials_found"] = n_found
+    if solve_audit is not None:
+        metrics["n_resolved_before_audit"] = n_rewarded_raw
+        metrics["audit_disqualified"] = disqualified
+        metrics["audit_unverified"] = unverified
     if "accuracy" in summary:
         metrics["harbor_accuracy"] = summary["accuracy"]
     if "n_trials" in summary:

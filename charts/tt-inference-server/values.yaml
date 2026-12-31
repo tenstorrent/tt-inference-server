@@ -4613,6 +4613,70 @@ models:
                 value: '900000'
               - name: VLLM_TARGET_DEVICE
                 value: tt
+      p300:
+        defaultImpl: gemma4_12b_p300
+        impls:
+          gemma4_12b_p300:
+            progressDeadlineSeconds: 5400
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.29.0-57d4ca8d9112-f6fe76b
+            resources:
+              requests:
+                memory: 30Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: EXTRA_MODELS_DIR
+                value: /home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it_p300
+              - name: MESH_DEVICE
+                value: P300
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_MESH_GRAPH_DESC_PATH
+                value: /home/container_app_user/tt-metal/tt_metal/fabric/mesh_graph_descriptors/p300_mesh_graph_descriptor.textproto
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '1'
+              - name: VLLM_ALLOW_LONG_MAX_MODEL_LEN
+                value: '1'
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '300000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+      p150:
+        defaultImpl: gemma4_12b_p150
+        impls:
+          gemma4_12b_p150:
+            progressDeadlineSeconds: 5400
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.29.0-57d4ca8d9112-f6fe76b
+            resources:
+              requests:
+                memory: 30Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: EXTRA_MODELS_DIR
+                value: /home/container_app_user/agentic-models/src/agentic_models/models/gemma_4_12b_it_p150
+              - name: MESH_DEVICE
+                value: (1, 1)
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_MESH_GRAPH_DESC_PATH
+                value: /home/container_app_user/tt-metal/tt_metal/fabric/mesh_graph_descriptors/p150_mesh_graph_descriptor.textproto
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '1'
+              - name: VLLM_ALLOW_LONG_MAX_MODEL_LEN
+                value: '1'
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '300000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
     defaultEngine: vllm
   Qwen3.8-27B:
     vllm:
@@ -5242,6 +5306,290 @@ models:
                 value: TTLlamaForCausalLM=agentic_models.models.nanbeige_4_3_33b.vllm.tt.generator_vllm:NanbeigeVLLM
               - name: VLLM_CONFIGURE_LOGGING
                 value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '7200000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+    defaultEngine: vllm
+  Inkling-2-Mini:
+    vllm:
+      p300x2:
+        defaultImpl: inkling2_mini_qb2
+        impls:
+          inkling2_mini_qb2:
+            progressDeadlineSeconds: 7200
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.29.0-57d4ca8d9112-f6fe76b
+            resources:
+              requests:
+                memory: 110Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: EXTRA_MODELS_DIR
+                value: /home/container_app_user/agentic-models/src/agentic_models/models/inkling_2_mini
+              - name: INKLING_FILTER_PARALLEL
+                value: '1'
+              - name: INKLING_KV_TOKENS
+                value: '1048576'
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: OMP_NUM_THREADS
+                value: '4'
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '1'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: Inkling2ForCausalLM=agentic_models.models.inkling_2_mini.vllm.tt.hybrid:Inkling2ForCausalLM
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_RPC_TIMEOUT
+                value: '900000'
+              - name: VLLM_TARGET_DEVICE
+                value: tt
+    defaultEngine: vllm
+  NemoChonk-Nano-95B-A7B-Preview:
+    vllm:
+      p300x2:
+        defaultImpl: nemochonk_nano_qb2
+        impls:
+          nemochonk_nano_qb2:
+            progressDeadlineSeconds: 9000
+            image:
+              repository: ghcr.io/tenstorrent/tt-inference-server/agentic-models-vllm-server
+              tag: 0.29.0-57d4ca8d9112-f6fe76b
+            resources:
+              requests:
+                memory: 96Gi
+            env:
+              - name: ARCH_NAME
+                value: blackhole
+              - name: MESH_DEVICE
+                value: P300x2
+              - name: NEMO_B1_INPUT
+                value: '0'
+              - name: NEMO_B1_TAIL
+                value: '0'
+              - name: NEMO_BATCH_ATTENTION_DEPTH
+                value: '4'
+              - name: NEMO_BATCH_IDLE
+                value: '2'
+              - name: NEMO_BATCH_PROJECTION
+                value: row12_tall
+              - name: NEMO_BATCH_RETURN
+                value: '15'
+              - name: NEMO_BATCH_ROUTE
+                value: both14
+              - name: NEMO_BATCH_SHARED_DEPTH
+                value: '3'
+              - name: NEMO_BATCH_STAGE
+                value: '1'
+              - name: NEMO_BATCH_STARTUP
+                value: '3'
+              - name: NEMO_BATCH_TRANSFER
+                value: '10'
+              - name: NEMO_BATCH_UNPACK
+                value: '1'
+              - name: NEMO_BF16_MILLION
+                value: '0'
+              - name: NEMO_BFP8_W1
+                value: '0'
+              - name: NEMO_BURST_HINT
+                value: /tmp/nemochonk-burst-hint
+              - name: NEMO_CACHE_DIR
+                value: /home/container_app_user/cache_root/tt-nemochonk/734979ee6f2e51b194a223139ce58b00f7a6dde2
+              - name: NEMO_COALESCE_MS
+                value: '12'
+              - name: NEMO_COLD_FINISH
+                value: '1'
+              - name: NEMO_CONVERSATION_POOL
+                value: '0'
+              - name: NEMO_DECODE_CLOCK
+                value: ''
+              - name: NEMO_DEEP_EXPERTS
+                value: '1'
+              - name: NEMO_DENSE_ALIAS
+                value: '0'
+              - name: NEMO_DENSE_PIPELINE
+                value: '18'
+              - name: NEMO_DENSE_TP
+                value: '0'
+              - name: NEMO_DEVICE_PENALTIES
+                value: '0'
+              - name: NEMO_DEVICE_PREFILL
+                value: '1'
+              - name: NEMO_DEVICE_SEEDED_COMPANIONS
+                value: '1'
+              - name: NEMO_DUAL
+                value: '1'
+              - name: NEMO_EARLY_EXPERTS
+                value: '1'
+              - name: NEMO_EARLY_TP
+                value: '5'
+              - name: NEMO_EXPERT_READ
+                value: half_both
+              - name: NEMO_EXPERT_READ_1024
+                value: ''
+              - name: NEMO_EXPERT_READ_2048
+                value: medium_replica
+              - name: NEMO_EXTENDED_SCAN
+                value: '0'
+              - name: NEMO_FOUR_SCATTER
+                value: '1'
+              - name: NEMO_GATE_FRACTION
+                value: '3'
+              - name: NEMO_GDP_CONTROL
+                value: off
+              - name: NEMO_GDP_GAINS
+                value: '2'
+              - name: NEMO_GDP_HISTORY
+                value: off
+              - name: NEMO_GDP_INPUT
+                value: off
+              - name: NEMO_GDP_PACK_ROUND
+                value: off
+              - name: NEMO_GDP_PROMPT_TP
+                value: '0'
+              - name: NEMO_GDP_SHORT
+                value: fold
+              - name: NEMO_GDP_TP
+                value: '0'
+              - name: NEMO_GDP_TRANSPORT
+                value: wave64_lag_compact_x24
+              - name: NEMO_GDP_WIDE_GATE
+                value: off
+              - name: NEMO_INDEX_OVERLAP
+                value: ''
+              - name: NEMO_JOIN_FIRST
+                value: '1'
+              - name: NEMO_KV_PHASE
+                value: '0'
+              - name: NEMO_KV_TOKENS
+                value: '589312'
+              - name: NEMO_LOCAL_PLANS
+                value: '1'
+              - name: NEMO_MILLION_SCAN
+                value: striped
+              - name: NEMO_OVERLAP_DECODE
+                value: '1'
+              - name: NEMO_PACK_DSA
+                value: '1'
+              - name: NEMO_PACK_GDP
+                value: '1'
+              - name: NEMO_PACK_HEAD
+                value: '1'
+              - name: NEMO_PACK_JOIN
+                value: '1'
+              - name: NEMO_PACK_MIXED
+                value: '1'
+              - name: NEMO_PACK_PREFILL
+                value: '16'
+              - name: NEMO_PAGE_ORDER
+                value: ''
+              - name: NEMO_PREFILL_1024
+                value: '0'
+              - name: NEMO_PREFILL_256
+                value: '0'
+              - name: NEMO_PREFILL_CHUNK
+                value: '4096'
+              - name: NEMO_PREFIX_AUDIT
+                value: ''
+              - name: NEMO_PREFIX_CONSUMED
+                value: '0'
+              - name: NEMO_PREFIX_GENERATED
+                value: '0'
+              - name: NEMO_PREFIX_PROMPT_ONLY
+                value: '0'
+              - name: NEMO_PREFIX_RETIRE
+                value: '0'
+              - name: NEMO_PREFIX_SLOTS
+                value: '0'
+              - name: NEMO_PREFIX_TAIL
+                value: '0'
+              - name: NEMO_PROMPT_PRECISION
+                value: standard
+              - name: NEMO_PROTECT_4K
+                value: '0'
+              - name: NEMO_PROTECT_GDP
+                value: ''
+              - name: NEMO_PROTECT_SHARED
+                value: '0'
+              - name: NEMO_REPLAY_GENERATED
+                value: '1'
+              - name: NEMO_RESIDENT_OPTIONS
+                value: ''
+              - name: NEMO_RESUME_HIT_CAP
+                value: '1'
+              - name: NEMO_RETAIN_BATCH
+                value: '1'
+              - name: NEMO_RETAIN_DOWN
+                value: '1'
+              - name: NEMO_REUSE_MIXED
+                value: '1'
+              - name: NEMO_RMS_SCALE
+                value: both
+              - name: NEMO_ROLLING_GDP
+                value: '1'
+              - name: NEMO_ROUTED_PRECISION
+                value: '0'
+              - name: NEMO_ROUTED_RMS
+                value: off
+              - name: NEMO_ROUTE_INPUT
+                value: '2'
+              - name: NEMO_ROW_DECODE
+                value: '1'
+              - name: NEMO_SAMPLE_REGION
+                value: '64'
+              - name: NEMO_SHADOW_V
+                value: '1'
+              - name: NEMO_SHARED_TP
+                value: '0'
+              - name: NEMO_SHORT_FOURTH
+                value: '0'
+              - name: NEMO_SHORT_PROJECTION
+                value: '1'
+              - name: NEMO_SHORT_READ
+                value: carry-low
+              - name: NEMO_SORT_SHARED
+                value: '0'
+              - name: NEMO_SPARSE_EXPERTS
+                value: '48'
+              - name: NEMO_SPARSE_WAVES
+                value: '32'
+              - name: NEMO_SPLIT_EXPANSION
+                value: '16'
+              - name: NEMO_STAGE_INPUT
+                value: '6'
+              - name: NEMO_STAGGER_INPUT
+                value: '1'
+              - name: NEMO_STANDIN
+                value: '0'
+              - name: NEMO_STATS
+                value: ''
+              - name: NEMO_STRIPE_DECODE
+                value: '1'
+              - name: NEMO_TILED_UP
+                value: '1'
+              - name: NEMO_VOCAB_STREAM
+                value: split
+              - name: NEMO_WIDE_DENSE
+                value: '0'
+              - name: NEMO_WIDE_SHARED
+                value: '0'
+              - name: NEMO_WINDOW_KV
+                value: ''
+              - name: TORCHDYNAMO_DISABLE
+                value: '1'
+              - name: TT_METAL_TRACE_ALLOC_TRACKING
+                value: '1'
+              - name: TT_MODEL_CLASS_OVERRIDES
+                value: NemoChonkForCausalLM=agentic_models.models.nemochonk_nano_95b_a7b_preview.vllm.serving.adapter:NemoChonkForCausalLM
+              - name: VLLM_CONFIGURE_LOGGING
+                value: '1'
+              - name: VLLM_PLUGINS
+                value: tt,tt_model_registry
               - name: VLLM_RPC_TIMEOUT
                 value: '7200000'
               - name: VLLM_TARGET_DEVICE

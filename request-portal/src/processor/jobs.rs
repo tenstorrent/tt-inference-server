@@ -28,7 +28,7 @@ use http::Method;
 use tokio::sync::{Semaphore, watch};
 
 use super::publish::publish;
-use super::upstream::{CallResult, Pool};
+use super::upstream::{Call, CallResult, Dispatch, Pool};
 use super::{Shared, TopicHandles};
 use crate::bus::{Consumer, Delivery, RecvError};
 use crate::config::model::RetryConfig;
@@ -229,15 +229,19 @@ impl LocalOwners {
 impl JobsRuntime {
     async fn ask(&self, index: usize, env: &RequestEnvelope, shared: &Shared) -> CallResult {
         let left = Duration::from_millis((env.deadline_ms - now_ms()).max(0) as u64);
-        super::upstream::Upstream::execute(
-            std::iter::once(&self.upstream.servers[index]),
-            env,
-            &self.once,
-            left,
-            shared.max_response_bytes,
-            &self.handles,
-        )
-        .await
+        self.upstream
+            .execute(
+                Dispatch::Owner(index),
+                env,
+                Call {
+                    retry: &self.once,
+                    budget: left,
+                    max_response_bytes: shared.max_response_bytes,
+                    metrics: &self.handles,
+                },
+                &mut super::Progress::default(),
+            )
+            .await
     }
 
     async fn resolve(

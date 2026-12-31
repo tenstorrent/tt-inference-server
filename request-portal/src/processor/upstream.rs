@@ -28,12 +28,13 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::bus::{Consumer, Delivery, RecvError};
 use crate::config::model::{RetryConfig, UpstreamConfig};
 use crate::envelope::{Outcome, RequestEnvelope};
 use crate::http::headers::{response_header_allowed, upstream_request_header_allowed};
 use crate::observability::metrics::{TopicHandles, class_index};
-use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[cfg(feature = "tls")]
 type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
@@ -42,7 +43,7 @@ type Connector = HttpConnector;
 
 type HyperClient = Client<Connector, Full<Bytes>>;
 
-/// Rotate the first server per queued task. Only connect failures advance the iterator.
+/// Generation topics share one pool and one reservation per local server.
 pub(super) struct Pool {
     pub servers: Vec<Upstream>,
     cursor: std::sync::atomic::AtomicUsize,
@@ -62,69 +63,117 @@ impl Pool {
         })
     }
 
-    fn next_index(&self) -> usize {
-        self.cursor
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            % self.servers.len()
-    }
-
-    /// A reservation spans all topics using this pool. Probes run in parallel
-    /// and dropping the losing futures releases their locks.
-    pub(super) async fn reserve(&self, limit: u64) -> Option<Assignment> {
-        let mut probes = FuturesUnordered::new();
-        let start = self.next_index();
-        for offset in 0..self.servers.len() {
-            let index = (start + offset) % self.servers.len();
-            let server = &self.servers[index];
-            probes.push(async move {
-                // Queue behind a competing probe, but recheck other servers
-                // if this one has a long HTTP submission in progress.
-                let guard = tokio::time::timeout(
-                    Duration::from_millis(50),
-                    server.reservation.clone().lock_owned(),
-                )
-                .await
-                .ok()?;
-                server
-                    .accepts_job(limit)
-                    .await
-                    .then_some(Assignment::Reserved {
-                        index,
-                        _guard: guard,
-                    })
-            });
-        }
-        while let Some(candidate) = probes.next().await {
-            if candidate.is_some() {
-                return candidate;
-            }
-        }
-        None
-    }
-
-    // A reserved request must never fail over to an unprobed server.
-    pub fn candidates(&self, assignment: Option<&Assignment>) -> impl Iterator<Item = &Upstream> {
-        let (servers, start) = match assignment {
-            Some(Assignment::Reserved { index, .. } | Assignment::Worker { index, .. }) => {
-                (&self.servers[*index..=*index], 0)
-            }
-            None => (self.servers.as_slice(), self.next_index()),
+    /// Reserve one server across every generation topic using this pool. A
+    /// quiet topic must release its reservation and re-probe rather than wait
+    /// forever in recv() with stale information.
+    pub(super) async fn receive(
+        &self,
+        consumer: &dyn Consumer,
+        queue_size_threshold: Option<u64>,
+    ) -> Result<(Delivery, Dispatch), RecvError> {
+        let Some(limit) = queue_size_threshold else {
+            let delivery = consumer.recv().await?;
+            return Ok((delivery, Dispatch::RoundRobin(self.next_index())));
         };
-        servers.iter().cycle().skip(start)
+        let mut idle = Duration::from_millis(10);
+        loop {
+            let dispatch = self.reserve(limit, self.next_index()).await;
+            if let Some(delivery) = consumer.poll_task().await? {
+                return Ok((delivery, dispatch));
+            }
+            drop(dispatch);
+            tokio::time::sleep(idle).await;
+            idle = (idle * 2).min(Duration::from_millis(250));
+        }
+    }
+
+    async fn reserve(&self, limit: u64, start: usize) -> Dispatch {
+        const RECHECK: Duration = Duration::from_millis(50);
+        loop {
+            let mut probes = FuturesUnordered::new();
+            for offset in 0..self.servers.len() {
+                let index = (start + offset) % self.servers.len();
+                let server = &self.servers[index];
+                probes.push(async move {
+                    let guard =
+                        tokio::time::timeout(RECHECK, server.reservation.clone().lock_owned())
+                            .await
+                            .ok()?;
+                    server
+                        .accepts_job(limit)
+                        .await
+                        .then_some(Dispatch::Reserved {
+                            index,
+                            limit,
+                            guard,
+                        })
+                });
+            }
+            while let Some(candidate) = probes.next().await {
+                if let Some(dispatch) = candidate {
+                    return dispatch;
+                }
+            }
+            tokio::time::sleep(RECHECK).await;
+        }
+    }
+
+    fn next_index(&self) -> usize {
+        let idx = self
+            .cursor
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        idx % self.servers.len()
     }
 }
 
-/// Dropping the assignment ends the HTTP submission, including retries.
-/// Completion publication and ACK still hold the per-queue permit.
-pub(super) enum Assignment {
-    Reserved {
-        index: usize,
-        _guard: OwnedMutexGuard<()>,
-    },
+/// Kafka can select a new server on a connect failure. Job operations and
+/// RabbitMQ workers stay pinned to their assigned server across retries.
+pub(super) enum Dispatch {
+    Owner(usize),
+    // Release the worker as soon as HTTP processing ends, before publication.
     Worker {
         index: usize,
         _done: tokio::sync::oneshot::Sender<()>,
     },
+    RoundRobin(usize),
+    Reserved {
+        index: usize,
+        limit: u64,
+        guard: OwnedMutexGuard<()>,
+    },
+}
+
+impl Dispatch {
+    fn index(&self) -> usize {
+        match *self {
+            Self::Owner(index)
+            | Self::Worker { index, .. }
+            | Self::RoundRobin(index)
+            | Self::Reserved { index, .. } => index,
+        }
+    }
+
+    async fn reconnect(self, pool: &Pool, delay: Duration) -> Self {
+        let next = (self.index() + 1) % pool.servers.len();
+        let wait = tokio::time::sleep(delay);
+        match self {
+            Self::Reserved { limit, guard, .. } => {
+                // The failed connection invalidates the probe. Release the
+                // server before backoff and check capacity again afterwards.
+                drop(guard);
+                wait.await;
+                pool.reserve(limit, next).await
+            }
+            Self::RoundRobin(_) => {
+                wait.await;
+                Self::RoundRobin(next)
+            }
+            Self::Owner(_) | Self::Worker { .. } => {
+                wait.await;
+                self
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -311,41 +360,30 @@ impl Upstream {
         h.insert("x-portal-id", id);
         Ok(req)
     }
+}
 
-    /// Run the call. `budget` is the time left before the caller gives up (or
-    /// the topic's own limit, whichever is shorter).
-    pub async fn execute<'a>(
-        candidates: impl Iterator<Item = &'a Upstream>,
+/// Per-call settings shared by owner lookups and generation submissions.
+pub(super) struct Call<'a> {
+    pub retry: &'a RetryConfig,
+    pub budget: Duration,
+    pub max_response_bytes: usize,
+    pub metrics: &'a TopicHandles,
+}
+
+impl Pool {
+    pub(super) async fn execute(
+        &self,
+        mut dispatch: Dispatch,
         env: &RequestEnvelope,
-        retry: &RetryConfig,
-        budget: Duration,
-        max_response_bytes: usize,
-        metrics: &TopicHandles,
+        call: Call<'_>,
+        progress: &mut super::Progress<'_>,
     ) -> CallResult {
-        Self::execute_with_journal(
-            candidates,
-            env,
+        let Call {
             retry,
             budget,
             max_response_bytes,
             metrics,
-            &mut super::Progress::default(),
-        )
-        .await
-    }
-
-    pub(super) async fn execute_with_journal<'a>(
-        mut candidates: impl Iterator<Item = &'a Upstream>,
-        env: &RequestEnvelope,
-        retry: &RetryConfig,
-        budget: Duration,
-        max_response_bytes: usize,
-        metrics: &TopicHandles,
-        progress: &mut super::Progress<'_>,
-    ) -> CallResult {
-        let mut server = candidates
-            .next()
-            .expect("upstreams always have a primary URL");
+        } = call;
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
         let mut attempt = match progress.journal.map(|j| &j.state) {
@@ -374,6 +412,7 @@ impl Upstream {
                     "the deadline passed before the inference server answered",
                 );
             }
+            let server = &self.servers[dispatch.index()];
             let request = match server.request(env) {
                 Ok(r) => r,
                 Err(e) => {
@@ -396,45 +435,55 @@ impl Upstream {
                     "deadline expired while reserving attempt",
                 );
             }
-            let response =
-                match tokio::time::timeout(remaining, server.client.request(request)).await {
-                    Err(_) => {
-                        return CallResult::failure(
-                            Outcome::UpstreamTimeout,
-                            504,
-                            attempt,
-                            "the inference server did not answer in time",
-                        );
-                    }
-                    Ok(Err(e)) => {
-                        let connect = e.is_connect();
-                        if connect && retry.on_connect_error && attempt < retry.max_attempts {
-                            let delay = backoff(retry, attempt, None);
-                            if delay < left() {
-                                server = candidates.next().unwrap_or(server);
-                                metrics.retries_connect.inc();
-                                tokio::time::sleep(delay).await;
-                                continue;
-                            }
+            let response = match tokio::time::timeout(remaining, server.client.request(request))
+                .await
+            {
+                Err(_) => {
+                    return CallResult::failure(
+                        Outcome::UpstreamTimeout,
+                        504,
+                        attempt,
+                        "the inference server did not answer in time",
+                    );
+                }
+                Ok(Err(e)) => {
+                    let connect = e.is_connect();
+                    if connect && retry.on_connect_error && attempt < retry.max_attempts {
+                        let delay = backoff(retry, attempt, None);
+                        if delay < left() {
+                            let Ok(next) =
+                                tokio::time::timeout(left(), dispatch.reconnect(self, delay)).await
+                            else {
+                                return CallResult::failure(
+                                    Outcome::UpstreamTimeout,
+                                    504,
+                                    attempt,
+                                    "the deadline passed waiting for an available inference server",
+                                );
+                            };
+                            dispatch = next;
+                            metrics.retries_connect.inc();
+                            continue;
                         }
-                        let why = if connect {
-                            "could not connect to the inference server"
-                        } else {
-                            "the connection to the inference server failed"
-                        };
-                        let mut result = CallResult::failure(
-                            Outcome::UpstreamUnreachable,
-                            502,
-                            attempt,
-                            format!("{why}: {}", root_cause(&e)),
-                        );
-                        if connect && retry.on_connect_error && attempt == retry.max_attempts {
-                            result.exhausted = Some(("connect_error", 502));
-                        }
-                        return result;
                     }
-                    Ok(Ok(resp)) => resp,
-                };
+                    let why = if connect {
+                        "could not connect to the inference server"
+                    } else {
+                        "the connection to the inference server failed"
+                    };
+                    let mut result = CallResult::failure(
+                        Outcome::UpstreamUnreachable,
+                        502,
+                        attempt,
+                        format!("{why}: {}", root_cause(&e)),
+                    );
+                    if connect && retry.on_connect_error && attempt == retry.max_attempts {
+                        result.exhausted = Some(("connect_error", 502));
+                    }
+                    return result;
+                }
+                Ok(Ok(resp)) => resp,
+            };
 
             let status = response.status();
             let retryable = retry.on_status.contains(&status.as_u16());

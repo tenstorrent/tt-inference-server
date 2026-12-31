@@ -13,9 +13,8 @@
 //! ```
 //!
 //! **Backpressure is the point of the queue.** A task is read only when one of
-//! the topic's `concurrency` slots is free, so an overloaded inference server
-//! slows the consumption of its topic and the backlog sits in the broker,
-//! durable and visible, rather than in the server's own memory.
+//! the topic's `concurrency` slots is free. With `queue_size_threshold`, Kafka
+//! topics sharing an upstream share reservations for ready servers.
 //!
 //! RabbitMQ generation queues use basic.get after a successful capacity probe.
 //! Only the DLQ worker and transient subscriptions use basic.consume.
@@ -63,7 +62,7 @@ use crate::observability::logging::Throttle;
 use crate::observability::metrics::{
     GaugeGuard, Metrics, ProcessorMetrics, TaskResult, TopicHandles,
 };
-use upstream::Pool;
+use upstream::{Call, Dispatch, Pool};
 
 use publish::publish;
 struct Shared {
@@ -84,33 +83,6 @@ struct TopicRuntime {
     upstream: Arc<Pool>,
     queue_size_threshold: Option<u64>,
     handles: Arc<TopicHandles>,
-}
-
-impl TopicRuntime {
-    /// Kafka keeps one reader per topic to preserve group and offset ownership.
-    async fn receive(
-        &self,
-        consumer: &dyn Consumer,
-    ) -> Result<(Delivery, Option<upstream::Assignment>), RecvError> {
-        let Some(limit) = self.queue_size_threshold else {
-            return Ok((consumer.recv().await?, None));
-        };
-        let mut idle = Duration::from_millis(10);
-        loop {
-            let Some(server) = self.upstream.reserve(limit).await else {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
-            };
-            if let Some(d) = consumer.poll_task().await? {
-                return Ok((d, Some(server)));
-            }
-            // A quiet queue must not monopolize a shared server. Always
-            // recheck liveness after an empty pull, even when it was fast.
-            drop(server);
-            tokio::time::sleep(idle).await;
-            idle = (idle * 2).min(Duration::from_millis(250));
-        }
-    }
 }
 
 pub struct Processor {
@@ -400,15 +372,15 @@ async fn run_topic(
         let delivery = tokio::select! {
             biased;
             _ = &mut stopped => break,
-            r = topic.receive(consumer.as_ref()) => r,
+            r = topic.upstream.receive(consumer.as_ref(), topic.queue_size_threshold) => r,
         };
         match delivery {
-            Ok((d, reservation)) => {
+            Ok((d, dispatch)) => {
                 pacer.reset();
                 let (topic, shared, consumer) = (topic.clone(), shared.clone(), consumer.clone());
                 while running.try_join_next().is_some() {}
                 running.spawn(async move {
-                    run_task(&topic, &shared, consumer, d, reservation).await;
+                    run_task(&topic, &shared, consumer, d, dispatch).await;
                     drop(permit);
                 });
             }
@@ -451,7 +423,7 @@ async fn run_task(
     shared: &Shared,
     consumer: Arc<dyn Consumer>,
     d: Delivery,
-    assignment: Option<upstream::Assignment>,
+    dispatch: Dispatch,
 ) {
     let _inflight = GaugeGuard::new(&topic.handles.inflight);
     let (partition, offset) = (d.partition, d.offset);
@@ -467,7 +439,7 @@ async fn run_task(
         if let Some((record, from)) = j.pending() {
             // No HTTP work remains. Keep the queue permit and journal lock,
             // but let the server worker serve other lanes during DLQ retries.
-            drop(assignment);
+            drop(dispatch);
             publish_dead_letter(shared, Some(j), record, from).await;
             j.save(State::Done).await;
             consumer.ack(partition, offset).await;
@@ -484,7 +456,7 @@ async fn run_task(
         journal: journal.as_ref(),
         ..Default::default()
     };
-    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress, assignment))
+    if AssertUnwindSafe(handle(topic, shared, &d, &mut progress, dispatch))
         .catch_unwind()
         .await
         .is_err()
@@ -628,7 +600,7 @@ async fn handle(
     shared: &Shared,
     d: &Delivery,
     progress: &mut Progress<'_>,
-    assignment: Option<upstream::Assignment>,
+    dispatch: Dispatch,
 ) {
     let picked_ms = now_ms();
     let env = match RequestEnvelope::from_delivery(d) {
@@ -671,7 +643,7 @@ async fn handle(
     // inference time on a result that goes nowhere.
     let remaining_ms = env.deadline_ms - picked_ms;
     if remaining_ms <= 0 {
-        drop(assignment);
+        drop(dispatch);
         // A crash after the last reservation can outlive the caller.
         // Preserve the unknown outcome without dispatching an expired job.
         if let Some(State::Running(used)) = progress.journal.map(|j| &j.state)
@@ -692,17 +664,20 @@ async fn handle(
         .min(Duration::from_millis(remaining_ms as u64));
 
     let started = Instant::now();
-    let result = upstream::Upstream::execute_with_journal(
-        topic.upstream.candidates(assignment.as_ref()),
-        &env,
-        &topic.retry,
-        budget,
-        shared.max_response_bytes,
-        &topic.handles,
-        progress,
-    )
-    .await;
-    drop(assignment);
+    let result = topic
+        .upstream
+        .execute(
+            dispatch,
+            &env,
+            Call {
+                retry: &topic.retry,
+                budget,
+                max_response_bytes: shared.max_response_bytes,
+                metrics: &topic.handles,
+            },
+            progress,
+        )
+        .await;
     let exec = started.elapsed();
     topic.handles.exec.observe(exec.as_secs_f64());
 
