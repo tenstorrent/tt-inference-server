@@ -655,7 +655,13 @@ class TestOutputParsing:
         assert metrics["std_ttft_ms"] == 4998.71
         assert metrics["mean_tpot_ms"] == 15.02
         assert metrics["median_e2el_ms"] == 10016.63
-        assert metrics["output_token_throughput_per_user"] == 119.49
+        # Headline per-user speed is 1000 / mean ITL, not AIPerf's per-request
+        # mean of 1000/ITL, which is kept under its own explicit key.
+        assert metrics["output_token_throughput_per_user"] == pytest.approx(
+            1000.0 / 15.02
+        )
+        assert metrics["output_token_throughput_per_user_request_mean"] == 119.49
+        assert metrics["median_output_token_throughput_per_user"] == 104.12
         assert metrics["mean_e2e_norm_intvty"] == 40.41
         # E2E normalized interactivity is a rate, so its slow tail is the
         # bottom of the distribution: p90 reads AIPerf's p10, not its p90.
@@ -663,6 +669,39 @@ class TestOutputParsing:
         assert metrics["p90_e2e_norm_intvty"] == 2215.77
         assert metrics["p95_e2e_norm_intvty"] == 1813.5
         assert metrics["measured_benchmark_duration"] == 3605.47
+
+    def test_zero_itl_outlier_does_not_inflate_the_headline(self, tmp_path):
+        """A short answer streamed in one chunk has ITL ~0 ms, so its 1000/ITL is
+        huge and AIPerf's per-request mean explodes (MiniMax-M3.1-Flash c150:
+        avg 3200.5 vs p50 110.2). The headline follows 1000 / mean ITL instead.
+        """
+        metrics = parse_aiperf_output(
+            _write_summary(
+                tmp_path,
+                inter_token_latency=_latency_block(avg=8.403, p50=9.029, min=0.0),
+                output_token_throughput_per_user=_latency_block(
+                    unit="tokens/sec/user", avg=3200.52, p50=110.18, max=437838.2
+                ),
+            )
+        )
+        assert metrics["output_token_throughput_per_user"] == pytest.approx(
+            119.0, abs=0.1
+        )
+        assert metrics["output_token_throughput_per_user_request_mean"] == 3200.52
+        assert metrics["median_output_token_throughput_per_user"] == 110.18
+
+    @pytest.mark.parametrize("itl", [None, {"unit": "ms", "avg": 0.0}])
+    def test_per_user_speed_without_a_usable_itl_is_absent(self, tmp_path, itl):
+        summary = _summary_export()
+        if itl is None:
+            del summary["inter_token_latency"]
+        else:
+            summary["inter_token_latency"] = itl
+        (tmp_path / "profile_export_aiperf.json").write_text(json.dumps(summary))
+        metrics = parse_aiperf_output(tmp_path)
+        assert metrics.get("output_token_throughput_per_user") is None
+        # The raw per-request mean is still reported for the record.
+        assert metrics["output_token_throughput_per_user_request_mean"] == 119.49
 
     def test_distinguishes_successful_from_completed_counts(self, tmp_path):
         """``request_count`` is successes only; ``completed_request_count`` adds errors."""

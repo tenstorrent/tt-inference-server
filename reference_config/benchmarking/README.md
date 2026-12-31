@@ -113,7 +113,7 @@ Each entry is one graded point; it runs in addition to the sweep. Optional keys:
 | Field | Metric | Better |
 |---|---|---|
 | `ttft_ms` | Mean time to first token, ms | lower |
-| `tput_user` | Per-user decode throughput, tokens/s/user (`1000 / mean TPOT` for vLLM) | higher |
+| `tput_user` | Per-user decode throughput, tokens/s/user (`1000 / mean TPOT`, for every tool) | higher |
 | `tput` | Aggregate output throughput, tokens/s | higher |
 
 Requirements documents can also grade TPOT, E2E latency, total throughput and goodput.

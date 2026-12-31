@@ -125,9 +125,31 @@ def test_aiperf_maps_metrics_and_keeps_isl_integer():
     assert data["p99_ttft"] == pytest.approx(2093.6)
     assert data["mean_tpot_ms"] == pytest.approx(129.8)
     assert data["mean_e2el_ms"] == pytest.approx(17525.9)
-    assert data["tput_user"] == pytest.approx(7.71)
+    # 1000 / mean ITL (7.704), not AIPerf's per-request mean of 1000/ITL (7.71).
+    assert data["tput_user"] == pytest.approx(1000.0 / 129.8, abs=1e-3)
     assert data["tps_decode_throughput"] == pytest.approx(228.47)
     assert data["request_throughput"] == pytest.approx(1.81)
+
+
+@pytest.mark.parametrize("parser", [AIPerfParser(), GenAIPerfParser()])
+def test_tput_user_is_not_inflated_by_a_zero_itl_request(parser):
+    """A one-chunk answer has ITL ~0 ms, so its 1000/ITL is huge and the tool's
+    per-request mean explodes. ``tput_user`` follows 1000 / mean ITL, the same
+    definition the vLLM path grades (``1000 / mean_tpot_ms``)."""
+    raw = {
+        **AIPERF_RAW,
+        "inter_token_latency": {"avg": 8.403, "p50": 9.029, "min": 0.0},
+        "output_token_throughput_per_user": {"avg": 3200.52, "p50": 110.18},
+    }
+    data = parser.parse(raw, device="N150").data
+    assert data["tput_user"] == pytest.approx(119.0, abs=0.1)
+
+
+@pytest.mark.parametrize("parser", [AIPerfParser(), GenAIPerfParser()])
+def test_tput_user_is_none_without_an_itl(parser):
+    raw = {k: v for k, v in AIPERF_RAW.items() if k != "inter_token_latency"}
+    data = parser.parse(raw, device="N150").data
+    assert data["tput_user"] is None
 
 
 def test_aiperf_errors_none_when_clean():
