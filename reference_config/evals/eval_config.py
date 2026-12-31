@@ -381,6 +381,16 @@ class HarborEvalConfig:
     # n_tasks, times n_attempts): a task that did not run, crashed or has no
     # reward counts as not solved. Needs dataset_ref and exact task_names.
     score_requested_tasks: bool = False
+    # Score from each trial's verifier reward (as score_all_trials), but count a
+    # rewarded trial only when the automatic solve audit finds none of: git
+    # remote access, a download from a code forge or package index, the gh
+    # client, an install of the task's own package (all only when the agent had
+    # network), a read of history past the base commit (only for SWE-bench Pro
+    # without swe_bench_pro_history_cut, whose images hold the fix commit). The
+    # report lists each disqualified trial with
+    # its reason (llm_module/agentic/solve_audit.py). For gates that count
+    # audited solves, so a verifier reward alone never passes them.
+    audit_solves: bool = False
 
 
 TerminalBenchEvalConfig = HarborEvalConfig
@@ -1258,6 +1268,7 @@ def _qb2_terminal_bench_2_1_task(
     smoke_test_limit: int = 2,
     min_solved: Optional[int] = None,
     max_turns: Optional[int] = None,
+    audit_solves: bool = False,
 ) -> EvalTask:
     """Terminal-Bench 2.1 with terminus-2 (JSON-in-text actions), one attempt per task.
 
@@ -1268,7 +1279,8 @@ def _qb2_terminal_bench_2_1_task(
     ``max_output_tokens`` is both the agent's output budget and the request max_tokens.
     ``min_solved`` sets the ci-nightly gate to that many solved of the subset (a bring-up's
     own gate); None keeps the shared 1 of 5. ``max_turns`` caps terminus-2's turns; None
-    leaves it uncapped.
+    leaves it uncapped. ``audit_solves`` counts only solves that pass the automatic solve
+    audit (``HarborEvalConfig.audit_solves``), for a gate on audited solves.
     """
     agent_kwargs: Dict[str, Any] = {
         "parser_name": "json",
@@ -1311,6 +1323,7 @@ def _qb2_terminal_bench_2_1_task(
             agent_timeout_sec=agent_timeout_sec,
             agent_kwargs=agent_kwargs,
             task_names_map={EvalLimitMode.CI_NIGHTLY: list(subset)},
+            audit_solves=audit_solves,
         ),
         limit_samples_map=limit_samples_map,
     )
@@ -1333,6 +1346,7 @@ def _qb2_swe_bench_pro_task(
     history_cut: bool = True,
     agent_no_network: bool = True,
     agent_env: Optional[Dict[str, str]] = None,
+    audit_solves: bool = False,
 ) -> EvalTask:
     """SWE-bench Pro V1 (Harbor ``scale-ai/swe-bench-pro`` at SWE_BENCH_PRO_DATASET_REF) with
     mini-swe-agent, one attempt per task, the subset in every mode.
@@ -1362,6 +1376,9 @@ def _qb2_swe_bench_pro_task(
     ``LITELLM_LOCAL_MODEL_COST_MAP=True`` is set by default: LiteLLM otherwise downloads
     its model cost map at the first call, which segfaults (exit 139) on the musl (Alpine)
     task images and only times out when the agent's network is blocked.
+
+    ``audit_solves`` counts only solves that pass the automatic solve audit
+    (``HarborEvalConfig.audit_solves``), for a gate on audited solves.
     """
     subset = list(task_subset)
     config: Dict[str, Any] = dict(agent_config or {})
@@ -1399,6 +1416,7 @@ def _qb2_swe_bench_pro_task(
             agent_no_network=agent_no_network,
             allow_agent_endpoint=agent_no_network,
             score_requested_tasks=True,
+            audit_solves=audit_solves,
         ),
         limit_samples_map={
             EvalLimitMode.SMOKE_TEST: smoke_test_limit,

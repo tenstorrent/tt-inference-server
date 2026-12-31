@@ -24,6 +24,7 @@ from llm_module.request_overrides import (
 from ..agentic import automation_bench
 from ..agentic.harbor import HarborRunConfig, harbor_python, run as run_harbor
 from ..agentic.agent_no_network import prepare_agent_no_network_dataset
+from ..agentic.solve_audit import SolveAudit
 from ..agentic.dataset_task_names import TaskNamesNotFoundError, check_task_names
 from ..agentic.local_datasets import prepare_local_dataset
 from ..config import DriverContext, LLMRunConfig, ServerConnection
@@ -58,6 +59,17 @@ def _runtime_environment_env(configured_env: dict[str, str]) -> dict[str, str]:
         if value:
             environment_env.setdefault(key, value)
     return environment_env
+
+
+def _solve_audit(cfg: Any) -> Optional[SolveAudit]:
+    """HarborEvalConfig.audit_solves: what the agent could reach, for the audit."""
+    if not getattr(cfg, "audit_solves", False):
+        return None
+    return SolveAudit(
+        agent_network=not getattr(cfg, "agent_no_network", False),
+        future_history=getattr(cfg, "dataset", None) == "scale-ai/swe-bench-pro"
+        and not getattr(cfg, "swe_bench_pro_history_cut", False),
+    )
 
 
 class AgenticEvalDriver(LLMDriver):
@@ -125,6 +137,7 @@ class AgenticEvalDriver(LLMDriver):
                 False,
             ),
             n_expected_trials=self._n_expected_trials,
+            solve_audit=_solve_audit(getattr(self.task, "agentic_eval_config", None)),
         )
         return DriverResult(return_code=rc, raw=raw, raw_path=result_path)
 
