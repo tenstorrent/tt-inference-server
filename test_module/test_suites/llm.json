@@ -404,6 +404,43 @@
     },
     {
       "models": [
+        "deepseek_v4_1_flash_1214"
+      ],
+      "devices": [
+        "super_cluster"
+      ],
+      "_comment": "non_strict: Dynamo 1.6 answers 400 to a strict tool whose schema breaks OpenAI's structured-output rules, as most walle cases do.",
+      "test_cases": [
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice auto, thinking off, non-blocking",
+          "test_config": {
+            "workers": 2,
+            "non_strict": true,
+            "think_mode": "opensource",
+            "tool_choice": "auto",
+            "non_blocking": true,
+            "non_blocking_reason": "no GPU reference threshold for this checkpoint yet: reported, never blocking"
+          }
+        },
+        {
+          "template": "ToolCallSchemaConformanceTest",
+          "enabled": true,
+          "description": "Tool-call arguments validate against walle JSON Schemas, tool_choice required, thinking off, non-blocking",
+          "test_config": {
+            "workers": 2,
+            "non_strict": true,
+            "think_mode": "opensource",
+            "tool_choice": "required",
+            "non_blocking": true,
+            "non_blocking_reason": "no GPU reference threshold for this checkpoint yet: reported, never blocking"
+          }
+        }
+      ]
+    },
+    {
+      "models": [
         "glm_5_3"
       ],
       "devices": [
