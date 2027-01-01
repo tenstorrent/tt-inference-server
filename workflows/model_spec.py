@@ -640,6 +640,15 @@ inkling2_mini_qb2_impl = ImplSpec(
     code_revision=AGENTIC_MODELS_INKLING_REVISION,
 )
 
+# Neutrino-2 (Fermion's compressed Inkling-2-Mini) on one p100a: the Inkling-2-Mini port of tt-metal PR 67303 (closed,
+# not merged; commit 8a4d328f), with the weights converted to that port's caches. --local-server only: no image has it.
+inkling2_mini_p100a_impl = ImplSpec(
+    impl_id="inkling2_mini_p100a",
+    impl_name="inkling2-mini-p100a",
+    repo_url="https://github.com/tenstorrent/tt-metal",
+    code_path="models/demos/inkling2_mini",
+)
+
 # google/gemma-4-12B-it TP2 on one p300 card (1x2 mesh): its own agentic-models package
 # gemma_4_12b_it_p300, separate from the QB2 package gemma_4_12b_it above.
 # agentic-models #575 (merged as b60ec2c4).
@@ -765,6 +774,7 @@ _IMPL_REGISTRY: Dict[str, ImplSpec] = {
     "nanbeige43_33b_qb2": nanbeige43_33b_qb2_impl,
     "qwen4_35b_a3b_p300": qwen4_35b_a3b_p300_impl,
     "inkling2_mini_qb2": inkling2_mini_qb2_impl,
+    "inkling2_mini_p100a": inkling2_mini_p100a_impl,
     "gemma4_12b_p300": gemma4_12b_p300_impl,
     "nemochonk_nano_qb2": nemochonk_nano_qb2_impl,
     "muse_glimmer15_30b_qb2": muse_glimmer15_30b_qb2_impl,

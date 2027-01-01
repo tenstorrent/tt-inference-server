@@ -9483,3 +9483,43 @@ templates:
       reasoning_parser_name: glm47
       tool_call_parser_name: glm47
       eval_config_variant: glm53-flash-gpu
+
+# FermionResearch/Neutrino-2 on one p100a, --local-server only (impl inkling2_mini_p100a, see model_spec.py).
+# Fermion ships its own weight format: pass --host-weights-dir with the converted model.safetensors, the Inkling-2-Mini
+# tokenizer files and Neutrino-2's chat template, and set INKLING_CACHE and INKLING_TILE_CACHE to the converted caches.
+- weights:
+    - FermionResearch/Neutrino-2
+  impl: inkling2_mini_p100a
+  inference_engine: VLLM
+  model_type: LLM
+  supported_modalities:
+    - text
+  # Estimates: the two weight caches are 19 GB each, plus the 3.2 GB checkpoint.
+  min_disk_gb: 45
+  min_ram_gb: 8
+  device_model_specs:
+    - device: P100
+      max_concurrency: 1
+      max_context: 131072
+      default_impl: true
+      env_vars:
+        TT_MODEL_CLASS_OVERRIDES: "Inkling2ForCausalLM=models.demos.inkling2_mini.tt.generator_vllm:Inkling2ForCausalLM"
+        INKLING_VLLM_PREFILL: "128"
+        # The port's default pass here (8192) was followed by a PCIe hang on a 12K prompt; 1024 ran up to 130K tokens.
+        INKLING_VLLM_PREFILL_PASS: "1024"
+      override_tt_config:
+        worker_l1_size: 1411136
+        trace_region_size: 134217728
+        sample_on_device_mode: all
+      vllm_args:
+        shutdown-timeout: "60"
+        reasoning-parser: inkling
+        enable-auto-tool-choice: true
+        tool-call-parser: inkling
+  has_builtin_warmup: true
+  metadata:
+    FermionResearch/Neutrino-2:
+      reasoning_parser_name: inkling
+      tool_call_parser_name: inkling
+      served_model_dir_builder: utils.neutrino2_served_dir
+  status: EXPERIMENTAL
