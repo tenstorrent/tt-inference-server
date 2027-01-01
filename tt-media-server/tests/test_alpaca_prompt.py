@@ -24,6 +24,9 @@ ALPACA_NO_INPUT = (
 
 def test_alpaca_prompt_with_input():
     assert alpaca_prompt("Translate to French.", "Good morning") == ALPACA_WITH_INPUT
+    assert "### Input:\n42\n\n### Response:\n" in alpaca_prompt(
+        "Double this number.", 42
+    )
 
 
 def test_alpaca_prompt_without_input():
