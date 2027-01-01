@@ -7,9 +7,11 @@ checkpoint or exports a full fine-tune's, the export subprocess, chip-lock
 mutual exclusion, cancellation cleanup, and a diverged run's non-finite metrics.
 """
 
+import asyncio
 import json
 import os
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -270,25 +272,193 @@ class TestMetricsOfARunThatDiverged:
 
 
 class TestExportSubprocess:
-    def test_runs_ttmls_export_and_raises_on_failure(self):
-        from utils.model_export_utils import run_export_subprocess
+    @pytest.mark.asyncio
+    async def test_runs_ttmls_export_and_raises_on_failure(self):
+        from utils.model_export_utils import run_export_subprocess_async
 
         done = MagicMock(returncode=0)
-        with patch("utils.model_export_utils.subprocess.run", return_value=done) as run:
-            run_export_subprocess(
+        done.communicate = AsyncMock(return_value=(b"", b""))
+        with patch(
+            "utils.model_export_utils.asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=done),
+        ) as create_proc:
+            await run_export_subprocess_async(
                 "/store/checkpoints/j/ckpt-step-5", "/out", python_executable="py"
             )
-        assert run.call_args.args[0] == [
+        assert list(create_proc.call_args.args) == [
             "py",
             "-m",
             "ttml.jobs.export",
             "/store/checkpoints/j/ckpt-step-5",
             "/out",
         ]
-        failed = MagicMock(returncode=1, stdout="", stderr="no state")
-        with patch("utils.model_export_utils.subprocess.run", return_value=failed):
+        failed = MagicMock(returncode=1)
+        failed.communicate = AsyncMock(return_value=(b"", b"no state"))
+        with patch(
+            "utils.model_export_utils.asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=failed),
+        ):
             with pytest.raises(RuntimeError, match="no state"):
-                run_export_subprocess("/c", "/out")
+                await run_export_subprocess_async("/c", "/out")
+
+    @pytest.mark.asyncio
+    async def test_run_merge_subprocess_async_cmd_env_error_timeout_and_cancel(
+        self, tmp_path, monkeypatch
+    ):
+        import sys
+
+        from utils.model_export_utils import run_merge_subprocess_async
+
+        monkeypatch.setenv("TT_METAL_HOME", "/should/be/dropped")
+        done = MagicMock(returncode=0)
+        done.communicate = AsyncMock(return_value=(b"", b""))
+        with patch(
+            "utils.model_export_utils.asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=done),
+        ) as create_proc:
+            await run_merge_subprocess_async(
+                "org/base",
+                "/adp",
+                "/out",
+                python_executable="py-merge",
+                cwd="/app",
+                dtype_str="torch.float16",
+            )
+        assert list(create_proc.call_args.args) == [
+            "py-merge",
+            "-m",
+            "utils.adapter_merge_utils",
+            "--base-model",
+            "org/base",
+            "--adapter-path",
+            "/adp",
+            "--output-dir",
+            "/out",
+            "--dtype",
+            "torch.float16",
+        ]
+        assert create_proc.call_args.kwargs["cwd"] == "/app"
+        assert create_proc.call_args.kwargs["env"]["PYTHONPATH"] == "/app"
+        assert "TT_METAL_HOME" not in create_proc.call_args.kwargs["env"]
+
+        # Non-zero exit raises RuntimeError with stderr.
+        failed = MagicMock(returncode=2)
+        failed.communicate = AsyncMock(return_value=(b"out", b"merge boom"))
+        with patch(
+            "utils.model_export_utils.asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=failed),
+        ):
+            with pytest.raises(RuntimeError, match="merge boom"):
+                await run_merge_subprocess_async(
+                    "org/base", "/adp", "/out", python_executable="py-merge", cwd="/app"
+                )
+
+        # Real sleeping subprocess is terminated and reaped on timeout and on cancel.
+        with patch(
+            "utils.adapter_merge_utils._build_merge_cmd_and_env",
+            return_value=(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                str(tmp_path),
+                dict(os.environ),
+            ),
+        ):
+            with pytest.raises(RuntimeError, match="timed out"):
+                await run_merge_subprocess_async(
+                    "org/base", "/adp", "/out", timeout=0.05
+                )
+
+            task = asyncio.create_task(
+                run_merge_subprocess_async("org/base", "/adp", "/out")
+            )
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    @pytest.mark.asyncio
+    async def test_terminate_and_reap_survives_repeated_cancel_on_sigterm_ignoring_child(
+        self, monkeypatch
+    ):
+        import sys
+
+        from utils import model_export_utils as meu
+
+        monkeypatch.setattr(meu, "_TERMINATE_GRACE_SECONDS", 0.05)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.sleep(0.08)
+        reap_task = asyncio.create_task(meu._terminate_and_reap(proc))
+        await asyncio.sleep(0.02)
+        reap_task.cancel()
+        await reap_task
+        assert proc.returncode is not None
+
+    def test_job_database_migration_and_checkpoint_metric_sanitization(self, tmp_path):
+        import sqlite3
+
+        from utils.job_database import JobDatabase
+        from utils.job_manager import JobManager
+
+        db_path = tmp_path / "legacy.db"
+        # Pre-seed legacy metrics table with value NOT NULL and a stale leftover metrics_new table.
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript("""
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                job_type TEXT NOT NULL,
+                model TEXT NOT NULL,
+                request_parameters TEXT,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                completed_at INTEGER,
+                error_message TEXT,
+                result_path TEXT,
+                org_id TEXT
+            );
+            CREATE TABLE metrics (
+                job_id TEXT NOT NULL,
+                global_step INTEGER NOT NULL,
+                epoch INTEGER NOT NULL,
+                metric_name TEXT NOT NULL,
+                value FLOAT NOT NULL,
+                learning_rate FLOAT,
+                timestamp REAL NOT NULL,
+                PRIMARY KEY (job_id, global_step, metric_name)
+            );
+            CREATE TABLE metrics_new (dummy INT);
+        """)
+        conn.commit()
+        conn.close()
+
+        db = JobDatabase(db_path)
+        db.insert_job(
+            job_id="j1",
+            job_type="training",
+            model="m",
+            request_parameters={},
+            status="in_progress",
+            created_at=1,
+        )
+        jm = SimpleNamespace(db=db, _sanitize_json=JobManager._sanitize_json)
+        JobManager._insert_checkpoint(
+            jm,
+            "j1",
+            {
+                "id": "ckpt-step-1",
+                "step": 1,
+                "epoch": 0,
+                "metrics": {"train_loss": float("nan"), "nested": [float("inf"), 0.5]},
+                "created_at": 2.0,
+            },
+            0,
+        )
+        saved = db.get_checkpoints("j1")
+        assert saved[0]["metrics"] == {"train_loss": None, "nested": [None, 0.5]}
 
     @pytest.mark.asyncio
     async def test_training_is_refused_while_a_model_export_is_unfinished(

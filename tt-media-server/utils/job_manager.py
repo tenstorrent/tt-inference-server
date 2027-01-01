@@ -1032,13 +1032,23 @@ class JobManager:
             timestamp=metric["timestamp"],
         )
 
+    @staticmethod
+    def _sanitize_json(value: Any) -> Any:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if isinstance(value, dict):
+            return {k: JobManager._sanitize_json(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [JobManager._sanitize_json(v) for v in value]
+        return value
+
     def _insert_checkpoint(self, job_id: str, ckpt: dict, _index: int):
         self.db.insert_checkpoint(
             job_id=job_id,
             checkpoint_id=ckpt["id"],
             step=ckpt["step"],
             epoch=ckpt["epoch"],
-            metrics=ckpt.get("metrics", {}),
+            metrics=self._sanitize_json(ckpt.get("metrics", {})),
             created_at=ckpt["created_at"],
         )
 

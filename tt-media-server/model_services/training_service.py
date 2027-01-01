@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
 import asyncio
+import contextlib
 import functools
 import json
 import math
@@ -9,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from multiprocessing import Manager
 
@@ -408,24 +410,41 @@ class TrainingService(BaseJobService):
         """Stage a full fine-tune ``hf`` checkpoint into ``merged_models_root``
         with ``merge_info.json`` so the inference container can serve it."""
         loop = asyncio.get_running_loop()
+        cancel_copy = threading.Event()
 
         def _ignore_top_state(directory: str, _names: list[str]) -> set[str]:
             if os.path.samefile(directory, request._adapter_path):
                 return {CHECKPOINT_STATE_DIR_NAME}
             return set()
 
+        def _cancellable_copy(src: str, dst: str) -> str:
+            if cancel_copy.is_set():
+                raise asyncio.CancelledError()
+            with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
+                while chunk := fsrc.read(8 * 1024 * 1024):
+                    if cancel_copy.is_set():
+                        raise asyncio.CancelledError()
+                    fdst.write(chunk)
+            shutil.copystat(src, dst)
+            return dst
+
+        fut = loop.run_in_executor(
+            None,
+            functools.partial(
+                shutil.copytree,
+                request._adapter_path,
+                request._output_model_path,
+                ignore=_ignore_top_state,
+                copy_function=_cancellable_copy,
+            ),
+        )
         try:
-            await loop.run_in_executor(
-                None,
-                functools.partial(
-                    shutil.copytree,
-                    request._adapter_path,
-                    request._output_model_path,
-                    ignore=_ignore_top_state,
-                ),
-            )
+            await fut
             self._write_merge_info(request)
         except BaseException:
+            cancel_copy.set()
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(fut)
             self._safe_rmtree_under_root(request._output_model_path)
             raise
         self.logger.info(

@@ -74,6 +74,8 @@ class JobDatabase:
             # NaN/Inf metrics normalized to NULL persist instead of failing.
             metric_cols = cursor.execute("PRAGMA table_info(metrics)").fetchall()
             if any(col["name"] == "value" and col["notnull"] for col in metric_cols):
+                cursor.execute("BEGIN IMMEDIATE")
+                cursor.execute("DROP TABLE IF EXISTS metrics_new;")
                 cursor.execute("""
                     CREATE TABLE metrics_new (
                         job_id TEXT NOT NULL,
@@ -293,7 +295,14 @@ class JobDatabase:
         with self._get_cursor(commit=True) as cursor:
             cursor.execute(
                 "INSERT INTO checkpoints (job_id, checkpoint_id, step, epoch, metrics, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (job_id, checkpoint_id, step, epoch, json.dumps(metrics), created_at),
+                (
+                    job_id,
+                    checkpoint_id,
+                    step,
+                    epoch,
+                    json.dumps(metrics, allow_nan=False),
+                    created_at,
+                ),
             )
 
     def get_checkpoints(self, job_id: str) -> List[Dict[str, Any]]:

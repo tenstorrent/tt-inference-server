@@ -18,7 +18,6 @@ running.
 
 import asyncio
 import os
-import subprocess
 import sys
 from typing import Optional
 
@@ -44,28 +43,13 @@ def _export_cmd(
     ]
 
 
-def run_export_subprocess(
-    checkpoint_path: str,
-    output_dir: str,
-    *,
-    python_executable: Optional[str] = None,
-    timeout: Optional[float] = DEFAULT_EXPORT_TIMEOUT_SECONDS,
-) -> None:
-    """Run ``python -m ttml.jobs.export <checkpoint> <output_dir>``; raise on failure."""
-    cmd = _export_cmd(checkpoint_path, output_dir, python_executable)
-    logger.info(f"Launching model export subprocess: {' '.join(cmd)}")
-    proc = subprocess.run(
-        cmd,
-        env=dict(os.environ),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Model export subprocess failed (exit {proc.returncode}).\n"
-            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-        )
+async def _wait_until_reaped(proc: asyncio.subprocess.Process) -> None:
+    """Await *proc* until it exits, even if additional cancellations arrive."""
+    while proc.returncode is None:
+        try:
+            await asyncio.shield(proc.wait())
+        except asyncio.CancelledError:
+            continue
 
 
 async def _terminate_and_reap(proc: asyncio.subprocess.Process) -> None:
@@ -88,7 +72,7 @@ async def _terminate_and_reap(proc: asyncio.subprocess.Process) -> None:
             proc.kill()
         except ProcessLookupError:
             return
-        await asyncio.shield(proc.wait())
+        await _wait_until_reaped(proc)
 
 
 async def run_export_subprocess_async(
@@ -98,9 +82,10 @@ async def run_export_subprocess_async(
     python_executable: Optional[str] = None,
     timeout: Optional[float] = DEFAULT_EXPORT_TIMEOUT_SECONDS,
 ) -> None:
-    """Async counterpart of :func:`run_export_subprocess`: terminates and reaps the child
-    process on task cancellation or timeout before returning so callers never race
-    directory cleanup or chip-lock release against a live ``ttml`` subprocess."""
+    """Run ``python -m ttml.jobs.export <checkpoint> <output_dir>`` asynchronously:
+    terminates and reaps the child process on task cancellation or timeout before
+    returning so callers never race directory cleanup or chip-lock release against
+    a live ``ttml`` subprocess."""
     cmd = _export_cmd(checkpoint_path, output_dir, python_executable)
     logger.info(f"Launching model export subprocess: {' '.join(cmd)}")
     proc = await asyncio.create_subprocess_exec(
@@ -142,27 +127,16 @@ async def run_merge_subprocess_async(
     terminates and reaps the child process on task cancellation or timeout before
     returning so callers never race output cleanup, temporary adapter cleanup, or
     ``_adapter_merge_lock`` release against a live merge process."""
-    from utils.adapter_merge_utils import _app_root, _merge_venv_python
+    from utils.adapter_merge_utils import _build_merge_cmd_and_env
 
-    if python_executable is None:
-        python_executable = _merge_venv_python()
-    if cwd is None:
-        cwd = _app_root()
-    cmd = [
-        python_executable,
-        "-m",
-        "utils.adapter_merge_utils",
-        "--base-model",
+    cmd, cwd, env = _build_merge_cmd_and_env(
         base_model_name,
-        "--adapter-path",
         adapter_path,
-        "--output-dir",
         output_dir,
-        "--dtype",
-        dtype_str,
-    ]
-    env = {**os.environ, "PYTHONPATH": cwd}
-    env.pop("TT_METAL_HOME", None)
+        python_executable=python_executable,
+        cwd=cwd,
+        dtype_str=dtype_str,
+    )
 
     logger.info(f"Launching adapter merge subprocess: {' '.join(cmd)}")
     proc = await asyncio.create_subprocess_exec(

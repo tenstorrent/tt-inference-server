@@ -205,7 +205,7 @@ def _verify_merged_model_loads(output_dir: str, torch_dtype) -> None:
     logger.info("Merged checkpoint verified: loads under the inference transformers")
 
 
-def run_merge_subprocess(
+def _build_merge_cmd_and_env(
     base_model_name: str,
     adapter_path: str,
     output_dir: str,
@@ -213,8 +213,9 @@ def run_merge_subprocess(
     python_executable: Optional[str] = None,
     cwd: Optional[str] = None,
     dtype_str: str = "torch.bfloat16",
-) -> None:
-    """Run `merge_adapter` in the merge venv (a separate interpreter)."""
+) -> tuple[list[str], str, dict[str, str]]:
+    """Build the subprocess command, working directory, and isolated env for
+    ``python -m utils.adapter_merge_utils`` (shared by sync & async callers)."""
     if python_executable is None:
         python_executable = _merge_venv_python()
     if cwd is None:
@@ -237,6 +238,27 @@ def run_merge_subprocess(
     # can't leak back onto the path.
     env = {**os.environ, "PYTHONPATH": cwd}
     env.pop("TT_METAL_HOME", None)
+    return cmd, cwd, env
+
+
+def run_merge_subprocess(
+    base_model_name: str,
+    adapter_path: str,
+    output_dir: str,
+    *,
+    python_executable: Optional[str] = None,
+    cwd: Optional[str] = None,
+    dtype_str: str = "torch.bfloat16",
+) -> None:
+    """Run `merge_adapter` in the merge venv (a separate interpreter)."""
+    cmd, cwd, env = _build_merge_cmd_and_env(
+        base_model_name,
+        adapter_path,
+        output_dir,
+        python_executable=python_executable,
+        cwd=cwd,
+        dtype_str=dtype_str,
+    )
 
     logger.info(f"Launching adapter merge subprocess: {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
