@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent USA, Inc.
+import json
 import math
+import os
 
 from config.constants import (
     DeviceTypes,
@@ -10,6 +12,8 @@ from config.constants import (
     SupportedModels,
     TrainingOptimizers,
     TrainingTrainers,
+    training_model_id,
+    training_presets_path,
 )
 
 from utils.dataset_loaders.dataset_resolver import AVAILABLE_DATASET_LOADERS
@@ -77,6 +81,23 @@ def build_training_catalog(
     model: str = "",
 ):
     models = _build_models_catalog(model)
+    presets = _training_presets()
+    resolved_model = training_model_id(model) if model else ""
+    if (
+        not models
+        and resolved_model
+        and any(p.get("model") == resolved_model for p in presets)
+    ):
+        # A model covered by a training preset: either a HuggingFace id not in
+        # ModelNames, or a ModelNames entry without a ModelDisplayNames entry.
+        models = [
+            {
+                "id": model,
+                "display_name": model,
+                "supported": True,
+                "model_config": resolved_model,
+            }
+        ]
     clusters = _build_clusters_catalog(device, device_mesh_shape, num_workers)
 
     datasets = [
@@ -127,4 +148,19 @@ def build_training_catalog(
         "trainers": trainers,
         "optimizers": optimizers,
         "clusters": clusters,
+        "presets": presets,
     }
+
+
+def _training_presets() -> list:
+    """The training presets the runner trains with (written at its warmup): each
+    one's name, method (lora, full), model, device type and limits. Empty until a
+    runner has warmed up."""
+    path = training_presets_path()
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []

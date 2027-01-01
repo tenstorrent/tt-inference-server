@@ -51,6 +51,13 @@ class Settings(BaseSettings):
     )
     model_weights_path: str = ""
     training_model: Optional[str] = None
+    # The training presets (ttml.jobs.presets) the training runner trains with,
+    # comma-separated, at most one per method (lora, full). Unset, it takes the one
+    # preset per method that covers training_model on the server's device type.
+    training_presets: Optional[str] = None
+    # How many of a full fine-tune's checkpoints the job keeps (each holds the
+    # weights and the optimizer state); 0 keeps every one.
+    training_full_keep_checkpoints: int = 2
     chat_template_kwargs: dict = {}  # extra kwargs passed to apply_chat_template
     tokenizer_type: str = ""  # AutoTokenizer tokenizer_type
     preprocessing_model_weights_path: str = ""
@@ -234,18 +241,21 @@ class Settings(BaseSettings):
             )
 
         model_to_run = os.getenv("MODEL")
+        explicit_runner = os.getenv("MODEL_RUNNER")
         logger.info(
-            f"Settings init: MODEL={model_to_run!r}, DEVICE={self.device!r}, "
+            f"Settings init: MODEL={model_to_run!r}, MODEL_RUNNER={explicit_runner!r}, "
+            f"DEVICE={self.device!r}, "
             f"model_runner(default)={self.model_runner!r}, "
             f"device_ids(default)={self.device_ids!r}, "
             f"is_galaxy(default)={self.is_galaxy}, "
             f"device_mesh_shape(default)={self.device_mesh_shape}"
         )
-        if model_to_run and self.device:
+        if (model_to_run or explicit_runner) and self.device:
             self._set_config_overrides(model_to_run, self.device)
         else:
             logger.warning(
-                f"Skipping config overrides: MODEL={model_to_run!r}, DEVICE={self.device!r}"
+                f"Skipping config overrides: MODEL={model_to_run!r}, "
+                f"MODEL_RUNNER={explicit_runner!r}, DEVICE={self.device!r}"
             )
         logger.info(
             f"After config overrides: model_runner={self.model_runner!r}, "
@@ -439,11 +449,20 @@ class Settings(BaseSettings):
             15 if worker_count >= 8 else 15 if worker_count >= 4 else 15
         )
 
-    def _set_config_overrides(self, model_to_run: str, device: str):
-        model_name_enum = ModelNames(model_to_run)
-
+    def _set_config_overrides(self, model_to_run: Optional[str], device: str):
         explicit_runner = os.getenv("MODEL_RUNNER")
         model_runner_enum = ModelRunners(explicit_runner) if explicit_runner else None
+
+        model_name_enum = None
+        if model_to_run:
+            try:
+                model_name_enum = ModelNames(model_to_run)
+            except ValueError:
+                # Training runners accept any HF ID or local directory covered by a
+                # preset, so an explicit MODEL_RUNNER does not require ModelNames.
+                if model_runner_enum is None:
+                    raise
+
         if model_runner_enum is None:
             logger.warning(
                 f"MODEL_RUNNER not set for MODEL={model_to_run!r}; "
@@ -454,11 +473,15 @@ class Settings(BaseSettings):
                 f"Explicit MODEL_RUNNER={explicit_runner!r} for MODEL={model_to_run!r}"
             )
 
-        for runner, model_names in INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP.items():
-            if model_name_enum in model_names:
-                if not model_runner_enum:
-                    model_runner_enum = runner
-                    break
+        if model_name_enum is not None:
+            for (
+                runner,
+                model_names,
+            ) in INFERENCE_MODEL_RUNNER_TO_MODEL_NAMES_MAP.items():
+                if model_name_enum in model_names:
+                    if not model_runner_enum:
+                        model_runner_enum = runner
+                        break
 
         if model_runner_enum:
             device_type_enum = DeviceTypes(device)
@@ -475,9 +498,10 @@ class Settings(BaseSettings):
         if matching_config:
             self.model_runner = model_runner_enum.value
 
-            supported_model = getattr(SupportedModels, model_name_enum.name, None)
-            if supported_model:
-                self.model_weights_path = supported_model.value
+            if model_name_enum is not None:
+                supported_model = getattr(SupportedModels, model_name_enum.name, None)
+                if supported_model:
+                    self.model_weights_path = supported_model.value
 
             # Apply all configuration values (env vars take precedence)
             for key, value in matching_config.items():
@@ -489,11 +513,12 @@ class Settings(BaseSettings):
                     setattr(self, key, value)
 
             # Apply per-model overrides (e.g. chat_template_kwargs for Qwen3)
-            model_overrides = MODEL_NAME_OVERRIDES.get(model_name_enum, {})
-            for key, value in model_overrides.items():
-                if hasattr(self, key):
-                    setattr(self, key, value)
-        if any(
+            if model_name_enum is not None:
+                model_overrides = MODEL_NAME_OVERRIDES.get(model_name_enum, {})
+                for key, value in model_overrides.items():
+                    if hasattr(self, key):
+                        setattr(self, key, value)
+        if model_name_enum is not None and any(
             self.model_runner == r.value
             for r in MODEL_SERVICE_RUNNER_MAP[ModelServices.LLM]
         ):

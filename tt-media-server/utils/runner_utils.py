@@ -13,8 +13,8 @@ from utils.torch_utils import set_torch_thread_limits
 
 _BH_DEVICE_MESH_DESCRIPTORS = {
     "p150": "p150_mesh_graph_descriptor.textproto",
-    "p150x4": "p150x4_mesh_graph_descriptor.textproto",
-    "p150x8": "p150x8_mesh_graph_descriptor.textproto",
+    "p150x4": "p150_x4_mesh_graph_descriptor.textproto",
+    "p150x8": "p150_x8_mesh_graph_descriptor.textproto",
     "p300": "p150_mesh_graph_descriptor.textproto",
     "p300x2": "p150_mesh_graph_descriptor.textproto",
     "p100": "p100_mesh_graph_descriptor.textproto",
@@ -46,15 +46,27 @@ def setup_runner_environment(
     _RUNNERS_REQUIRING_MESH_DESCRIPTOR = {
         ModelRunners.TT_WHISPER.value,
         ModelRunners.TT_SPEECHT5_TTS.value,
-        # Training runners init a tt-metal device directly (via torch-xla or
-        # tt-crank). On a single Blackhole chip of a P300 board, tt-metal
-        # otherwise selects the CUSTOM cluster type and asserts that a fabric
-        # mesh graph descriptor path is set. Providing the BH mesh descriptor
-        # avoids that.
-        ModelRunners.TRAINING_LORA.value,
-        ModelRunners.TRAINER_TRAINING_LORA.value,
+        # The training runner inits a tt-metal device directly (via ttml). On a
+        # single Blackhole chip of a P300 board, tt-metal otherwise selects the
+        # CUSTOM cluster type and asserts that a fabric mesh graph descriptor
+        # path is set. Providing the BH mesh descriptor avoids that.
+        ModelRunners.TTML_TRAINING.value,
     }
-    if settings.model_runner in _RUNNERS_REQUIRING_MESH_DESCRIPTOR:
+    needs_descriptor = settings.model_runner in _RUNNERS_REQUIRING_MESH_DESCRIPTOR
+    # Multi-chip training workers (e.g. 0,1 on p300/p300x2 or 0,1,2,3 on p300x2) rely
+    # on UMD/Cluster auto-detection for their visible chips and need no MGD override.
+    # Single-chip sub-board workers on multi-chip Blackhole hosts always use the 1-chip
+    # p150 descriptor (never a 4/8-chip descriptor).
+    is_single_chip_training = (
+        settings.model_runner == ModelRunners.TTML_TRAINING.value
+        and "," not in str(device_id or "")
+    )
+    if (
+        settings.model_runner == ModelRunners.TTML_TRAINING.value
+        and not is_single_chip_training
+    ):
+        needs_descriptor = False
+    if needs_descriptor:
         if settings.is_galaxy:
             _logger.info("setup_runner_environment: applying galaxy mesh config")
             _setup_galaxy_mesh_config(tt_metal_home)
@@ -62,7 +74,9 @@ def setup_runner_environment(
             _logger.info(
                 f"setup_runner_environment: applying blackhole mesh config for device={settings.device!r}"
             )
-            _setup_blackhole_mesh_config(tt_metal_home)
+            _setup_blackhole_mesh_config(
+                tt_metal_home, single_chip=is_single_chip_training
+            )
 
     _RUNNERS_REQUIRING_GRID_OVERRIDE = {
         ModelRunners.TT_SDXL_TRACE.value,
@@ -83,10 +97,13 @@ def setup_cpu_threading_limits(cpu_threads: str, num_torch_threads: int = 1):
         os.environ["TT_MM_THROTTLE_PERF"] = settings.default_throttle_level
 
 
-def _setup_blackhole_mesh_config(tt_metal_home: str):
+def _setup_blackhole_mesh_config(tt_metal_home: str, *, single_chip: bool = False):
     """Configure mesh graph descriptors for Blackhole hardware"""
     device = (settings.device or "").lower()
-    descriptor = _BH_DEVICE_MESH_DESCRIPTORS.get(device)
+    if single_chip and device in ("p150x4", "p150x8", "p300", "p300x2"):
+        descriptor = _BH_DEVICE_MESH_DESCRIPTORS["p150"]
+    else:
+        descriptor = _BH_DEVICE_MESH_DESCRIPTORS.get(device)
     if descriptor:
         os.environ["TT_MESH_GRAPH_DESC_PATH"] = (
             f"{tt_metal_home}/tt_metal/fabric/mesh_graph_descriptors/{descriptor}"
