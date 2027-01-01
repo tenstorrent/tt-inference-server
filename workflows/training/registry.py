@@ -20,8 +20,8 @@ EXPECTED_CONFIG_DIR = Path(__file__).parent / "expected"
 # "Llama-3.1-8B-Instruct"), which is what _build_training_cmd forwards — NOT the
 # full HF repo path.
 _EXPECTED_BY_MODEL_DEVICE: Dict[Tuple[str, str], str] = {
-    # Llama 3.1 8B's LoRA preset is one chip on every Blackhole board, so every board
-    # runs the same job.
+    # Llama 3.1 8B SST-2 LoRA runs full-board meshes (P150 [1, 1], P300 [1, 2] TP,
+    # P300X2 [1, 4] TP); all share this expectation template until per-TP curves diverge.
     ("Llama-3.1-8B-Instruct", "p150"): "llama_3_1_8b_instruct_sst2.yaml",
     ("Llama-3.1-8B-Instruct", "p300"): "llama_3_1_8b_instruct_sst2.yaml",
     ("Llama-3.1-8B-Instruct", "p300x2"): "llama_3_1_8b_instruct_sst2.yaml",

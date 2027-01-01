@@ -4,14 +4,14 @@
 #
 # Expected LoRA training-loss trajectory for meta-llama/Llama-3.1-8B-Instruct on
 # SST-2, run through the media server's `ttml-training` runner (tt-metal's
-# tt-train ttml.jobs, on its SFTTrainer) on P150, P300 and P300X2, all
-# single-chip: the boards' LoRA presets for it train on one chip (see
+# tt-train ttml.jobs, on its SFTTrainer). The built-in LoRA presets use
+# full-board meshes: P150 [1, 1], P300 [1, 2] TP, and P300X2 [1, 4] TP (see
 # workflows/training/registry.py).
 #
-# expected_losses was recorded on P300X2 (one chip) with the image built with
-# BUILD_TT_TRAIN=true at tt-metal 158d41fa4c44 (2026-11-24); repeated runs gave
-# identical values. ttml.jobs reproduces them within the tolerances below.
-# Regenerate whenever the tt-metal commit of the image moves.
+# expected_losses was recorded on one Blackhole chip with the image built with
+# BUILD_TT_TRAIN=true at tt-metal 158d41fa4c44 (2026-11-24). Refresh on P150
+# (and verify P300 TP2 / P300X2 TP4 curves) once the tt-metal ttml.jobs stack
+# lands on main and Dockerfile pins that main SHA.
 
 # Hyperparameters forwarded verbatim into the TrainingRequest POST body. Kept
 # small so a nightly P150 job stays bounded while still exercising the full
