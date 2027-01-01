@@ -86,6 +86,8 @@ _UNSUPPORTED_TRUTHY_KEYS = frozenset(
         "trainable_token_indices",
         "layer_replication",
         "target_parameters",
+        "megatron_config",
+        "ensure_weight_tying",
     }
 )
 _ALLOWED_INIT_LORA_STRINGS = frozenset({"gaussian", "orthogonal"})
@@ -196,14 +198,20 @@ def _adapter(adapter_dir: str) -> tuple[dict, int, float, bool]:
 
 
 def _allowed_shard_roots(base_real: str) -> tuple[str, ...]:
-    """Allow shards inside *base_real*, plus the sibling ``blobs/`` directory of a
-    HuggingFace Hub cache snapshot (``.../models--<org>--<repo>/snapshots/<rev>``)."""
+    """Allow shards inside *base_real*, plus the per-repo ``blobs/`` directory (and
+    cache-wide ``hub/blobs/`` shared store) of a HuggingFace Hub cache snapshot
+    (``.../models--<org>--<repo>/snapshots/<rev>``)."""
     roots = [base_real]
     parent = os.path.dirname(base_real)
     if os.path.basename(parent) == "snapshots":
-        blobs_dir = os.path.realpath(os.path.join(os.path.dirname(parent), "blobs"))
-        if os.path.isdir(blobs_dir):
-            roots.append(blobs_dir)
+        repo_dir = os.path.dirname(parent)
+        candidates = [os.path.join(repo_dir, "blobs")]
+        if os.path.basename(repo_dir).startswith("models--"):
+            candidates.append(os.path.join(os.path.dirname(repo_dir), "blobs"))
+        for candidate in candidates:
+            blobs_dir = os.path.realpath(candidate)
+            if os.path.isdir(blobs_dir):
+                roots.append(blobs_dir)
     return tuple(roots)
 
 
@@ -239,7 +247,7 @@ def _shards(base_dir: str) -> list[str]:
             raise ValueError(f"{index} must contain a non-empty weight_map object")
         return sorted({_validate_shard_name(s, base_dir) for s in weight_map.values()})
     if os.path.isfile(os.path.join(base_dir, "model.safetensors")):
-        return ["model.safetensors"]
+        return [_validate_shard_name("model.safetensors", base_dir)]
     raise FileNotFoundError(f"{base_dir} holds no model.safetensors (or its index)")
 
 
@@ -283,6 +291,12 @@ def merge_adapter_files(base_dir: str, adapter_dir: str, output_dir: str) -> Non
     shards = _shards(base_dir)
 
     out_abs = os.path.abspath(output_dir)
+    if os.path.islink(out_abs):
+        raise ValueError(f"output_dir ({output_dir!r}) must not be a symlink")
+    if os.path.exists(out_abs) and not os.path.isdir(out_abs):
+        raise ValueError(
+            f"output_dir ({output_dir!r}) already exists and is not a directory"
+        )
     out_parent = os.path.dirname(out_abs)
     os.makedirs(out_parent, exist_ok=True)
     stage_dir = tempfile.mkdtemp(prefix=".safetensors_merge_", dir=out_parent)
@@ -307,6 +321,12 @@ def merge_adapter_files(base_dir: str, adapter_dir: str, output_dir: str) -> Non
                         f"expected one of {sorted(_FLOAT_DTYPE_NAMES)}"
                     )
                 a_raw, b_raw = pairs[name]["A"], pairs[name]["B"]
+                for label, raw_t in (("A", a_raw), ("B", b_raw)):
+                    if _dtype_name(raw_t.dtype) not in _FLOAT_DTYPE_NAMES:
+                        raise ValueError(
+                            f"{name}: unsupported LoRA {label} dtype {raw_t.dtype!r}; "
+                            f"expected one of {sorted(_FLOAT_DTYPE_NAMES)}"
+                        )
                 if (
                     len(a_raw.shape) != 2
                     or len(b_raw.shape) != 2
@@ -345,7 +365,7 @@ def merge_adapter_files(base_dir: str, adapter_dir: str, output_dir: str) -> Non
 
         untie_head = bool(
             base_cfg
-            and base_cfg.get("tie_word_embeddings") is True
+            and base_cfg.get("tie_word_embeddings") is not False
             and "lm_head.weight" in merged
         )
         for entry in os.listdir(base_dir):
@@ -364,12 +384,17 @@ def merge_adapter_files(base_dir: str, adapter_dir: str, output_dir: str) -> Non
         if os.path.islink(out_abs):
             raise ValueError(f"output_dir ({output_dir!r}) must not be a symlink")
         if os.path.exists(out_abs):
-            for entry in os.listdir(stage_dir):
-                target = os.path.join(out_abs, entry)
-                if os.path.islink(target):
-                    os.unlink(target)
-                os.replace(os.path.join(stage_dir, entry), target)
-            os.rmdir(stage_dir)
+            backup_dir = os.path.join(
+                out_parent, f".safetensors_merge_backup_{os.getpid()}_{id(stage_dir)}"
+            )
+            os.replace(out_abs, backup_dir)
+            try:
+                os.replace(stage_dir, out_abs)
+            except BaseException:
+                if not os.path.exists(out_abs) and os.path.exists(backup_dir):
+                    os.replace(backup_dir, out_abs)
+                raise
+            shutil.rmtree(backup_dir, ignore_errors=True)
         else:
             os.replace(stage_dir, out_abs)
     except BaseException:

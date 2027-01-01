@@ -358,10 +358,10 @@ class TestSafetensorsMergeUnit:
             (
                 {
                     "model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
-                        np.zeros((2, 5))
+                        np.zeros((2, 5), dtype=np.float32)
                     ),
                     "model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
-                        np.zeros((4, 2))
+                        np.zeros((4, 2), dtype=np.float32)
                     ),
                 },
                 "the adapter's update is",
@@ -369,10 +369,10 @@ class TestSafetensorsMergeUnit:
             (
                 {
                     "model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
-                        np.zeros((4, 3))
+                        np.zeros((4, 3), dtype=np.float32)
                     ),
                     "model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
-                        np.zeros((4, 4))
+                        np.zeros((4, 4), dtype=np.float32)
                     ),
                 },
                 "does not match adapter_config.json r=2",
@@ -380,10 +380,10 @@ class TestSafetensorsMergeUnit:
             (
                 {
                     "model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
-                        np.zeros((2, 3, 1))
+                        np.zeros((2, 3, 1), dtype=np.float32)
                     ),
                     "model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
-                        np.zeros((4, 2, 1))
+                        np.zeros((4, 2, 1), dtype=np.float32)
                     ),
                 },
                 "only 2-D LoRA weights are supported",
@@ -567,7 +567,9 @@ class TestAdapterMergeUtilsFallback:
         fake_tf.AutoConfig.from_pretrained.return_value = _NonCausalCfg()
         assert _transformers_builds("org/vlm") is False
 
-        fake_tf.AutoConfig.from_pretrained.side_effect = OSError("no config.json found")
+        fake_tf.AutoConfig.from_pretrained.side_effect = OSError(
+            "org/diffusers does not appear to have a file named config.json."
+        )
         assert _transformers_builds("org/diffusers") is False
         assert _transformers_builds(str(tmp_path)) is False
 
@@ -788,3 +790,129 @@ def test_validate_shard_name_allows_hf_cache_blobs_symlink_and_rejects_escape(tm
     )
     with pytest.raises(ValueError, match="resolves outside"):
         _shards(str(snap))
+
+    # Two-hop shared hub/blobs symlink chain is also allowed for models--* snapshots.
+    hub_blobs = tmp_path / "blobs"
+    hub_blobs.mkdir()
+    shared_blob = hub_blobs / "sharedetag"
+    shared_blob.write_bytes(b"shared-bytes")
+    repo_link = blobs / "sharedetag"
+    repo_link.symlink_to(os.path.relpath(shared_blob, blobs))
+    shard_link_shared = snap / "model-00003-of-00003.safetensors"
+    shard_link_shared.symlink_to(os.path.relpath(repo_link, snap))
+    (snap / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": shard_link_shared.name}})
+    )
+    assert _shards(str(snap)) == [shard_link_shared.name]
+
+    # Single-shard model.safetensors also validates symlink containment.
+    single = tmp_path / "single"
+    single.mkdir()
+    (single / "model.safetensors").symlink_to(outside)
+    with pytest.raises(ValueError, match="resolves outside"):
+        _shards(str(single))
+
+
+def test_transformers_builds_propagates_hub_gated_and_http_errors_with_config_url(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from utils.adapter_merge_utils import _transformers_builds
+
+    class GatedRepoError(Exception):
+        pass
+
+    class EntryNotFoundError(Exception):
+        pass
+
+    class _FakeAutoConfig:
+        @staticmethod
+        def from_pretrained(*_a, **_kw):
+            cause = GatedRepoError("403 Forbidden")
+            raise OSError(
+                "You are trying to access a gated repo: https://huggingface.co/org/m/resolve/main/config.json"
+            ) from cause
+
+    fake_transformers = SimpleNamespace(
+        AutoConfig=_FakeAutoConfig,
+        AutoModelForCausalLM=SimpleNamespace(_model_mapping={}),
+    )
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+    with pytest.raises(OSError, match="gated repo"):
+        _transformers_builds("org/m")
+
+    class _FakeAutoConfigMissing:
+        @staticmethod
+        def from_pretrained(*_a, **_kw):
+            raise OSError(
+                "404 Client Error for .../config.json"
+            ) from EntryNotFoundError("missing")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            AutoConfig=_FakeAutoConfigMissing,
+            AutoModelForCausalLM=SimpleNamespace(_model_mapping={}),
+        ),
+    )
+    assert _transformers_builds("org/m") is False
+
+
+def test_safetensors_merge_rejects_megatron_int_lora_unties_default_and_replaces_existing_dir(
+    tmp_path, monkeypatch
+):
+    from utils.safetensors_merge import merge_adapter_files
+
+    helper = TestSafetensorsMergeUnit()
+    # 1. megatron_config and ensure_weight_tying are refused when truthy.
+    for key, val in (("megatron_config", {"tp": 2}), ("ensure_weight_tying", True)):
+        base, adapter, out, *_ = helper._setup_case(
+            tmp_path / f"bad_{key}", monkeypatch, adapter_config_extra={key: val}
+        )
+        with pytest.raises(ValueError, match=f"{key} isn't supported"):
+            merge_adapter_files(str(base), str(adapter), str(out))
+
+    # 2. Integer LoRA A/B dtypes are refused.
+    base, adapter, out, *_ = helper._setup_case(
+        tmp_path / "int_lora",
+        monkeypatch,
+        adapter_tensors={
+            "base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight": _FakeTensor(
+                np.ones((2, 3), dtype=np.int8)
+            ),
+            "base_model.model.model.layers.0.self_attn.q_proj.lora_B.weight": _FakeTensor(
+                np.ones((4, 2), dtype=np.float32)
+            ),
+        },
+    )
+    with pytest.raises(ValueError, match="unsupported LoRA A dtype"):
+        merge_adapter_files(str(base), str(adapter), str(out))
+
+    # 3. Omitted tie_word_embeddings (HF default True) is set to False when lm_head.weight is adapted,
+    #    and replacing an existing output_dir removes stale index/shards atomically.
+    base, adapter, out, store, *_ = helper._setup_case(
+        tmp_path / "untie_and_replace",
+        monkeypatch,
+        sharded=False,
+        base_config={"model_type": "gpt2"},
+        adapter_tensors={
+            "base_model.model.lm_head.lora_A.weight": _FakeTensor(
+                np.ones((2, 3), dtype=np.float32)
+            ),
+            "base_model.model.lm_head.lora_B.weight": _FakeTensor(
+                np.ones((4, 2), dtype=np.float32)
+            ),
+        },
+    )
+    store[str(base / "model.safetensors")]["tensors"]["lm_head.weight"] = _FakeTensor(
+        np.ones((4, 3), dtype=np.float32)
+    )
+    out.mkdir(parents=True)
+    (out / "model.safetensors.index.json").write_text("{}")
+    (out / "model-00001-of-00002.safetensors").write_bytes(b"stale")
+    merge_adapter_files(str(base), str(adapter), str(out))
+    assert not (out / "model.safetensors.index.json").exists()
+    assert not (out / "model-00001-of-00002.safetensors").exists()
+    assert json.loads((out / "config.json").read_text())["tie_word_embeddings"] is False

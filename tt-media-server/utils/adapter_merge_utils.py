@@ -149,14 +149,18 @@ def _transformers_builds(
         is_local_missing_cfg = os.path.isdir(base_model_name) and not os.path.isfile(
             os.path.join(base_model_name, "config.json")
         )
+        if is_local_missing_cfg:
+            return False
+        cause = exc.__cause__
+        cause_name = type(cause).__name__ if cause is not None else ""
+        if cause_name == "EntryNotFoundError":
+            return False
+        if cause is not None:
+            raise
         msg = str(exc).lower()
-        is_missing_config = is_local_missing_cfg or (
-            "config.json" in msg
-            and not (
-                os.path.isabs(base_model_name) or base_model_name.startswith((".", "~"))
-            )
-        )
-        if is_missing_config:
+        if "does not appear to have a file named config.json" in msg and not (
+            os.path.isabs(base_model_name) or base_model_name.startswith((".", "~"))
+        ):
             return False
         raise
     mapping = getattr(AutoModelForCausalLM, "_model_mapping", None)
