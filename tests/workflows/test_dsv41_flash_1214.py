@@ -8,6 +8,7 @@ tt-shield's Run tests reaches it with `run.py --model DeepSeek-V4.1-Flash-1214 -
 """
 
 import json
+import os
 
 from llm_module.agentic_traces.schema import TraceSource
 from llm_module.tool_call_schema import SuiteSettings, build_request, load_cases
@@ -57,11 +58,11 @@ def test_evals_fit_the_spec_and_send_a_stop_string():
         assert task.max_concurrent <= spec.device_model_spec.max_concurrency
 
 
-def test_agentx_replays_at_32_lanes(monkeypatch):
-    monkeypatch.delenv("AGENTX_CONCURRENCY", raising=False)
+def test_agentx_replays_at_32_lanes():
     (run,) = get_agentic_traces_config(_spec()).runs
     assert run.trace_source == TraceSource.INFERENCEX_AGENTX
-    assert run.concurrency == 32
+    # The config reads the override when it is imported.
+    assert run.concurrency == int(os.environ.get("AGENTX_CONCURRENCY", "32"))
 
 
 def test_spec_tests_run_the_tool_call_schemas_non_strict():
