@@ -13,19 +13,6 @@ use super::model::{Config, HeaderMatch};
 
 pub const REDACTED: &str = "<redacted>";
 
-/// librdkafka properties whose names contain one of these hold a secret (or
-/// may: `extra` is for anything the schema has no field for).
-const SECRET_PROPERTY: [&str; 8] = [
-    "password",
-    "secret",
-    "token",
-    "jaas",
-    "credential",
-    "oauthbearer",
-    "pem",
-    "key",
-];
-
 /// Request headers a route may match on that can carry a credential.
 const SECRET_HEADER: [&str; 7] = [
     "auth",
@@ -42,21 +29,15 @@ const SECRET_HEADER: [&str; 7] = [
 /// - the values of `upstreams.<n>.headers`, which exist to carry the
 ///   processor's own credentials;
 /// - any user and password in an upstream's URL, and its query string;
-/// - `kafka.extra` properties that look like secrets;
 /// - what a route's header match compares a credential-like header to.
-///
-/// SASL credentials need no treatment: the config holds only the names of the
-/// environment variables they are read from.
 pub fn redacted(config: &Config) -> Config {
     let mut config = config.clone();
     for upstream in config.upstreams.values_mut() {
         upstream.url = redact_url(&upstream.url);
-        for value in upstream.headers.values_mut() {
-            *value = REDACTED.into();
+        for url in &mut upstream.additional_urls {
+            *url = redact_url(url);
         }
-    }
-    for (name, value) in &mut config.kafka.extra {
-        if contains_any(name, &SECRET_PROPERTY) {
+        for value in upstream.headers.values_mut() {
             *value = REDACTED.into();
         }
     }
@@ -110,10 +91,10 @@ mod tests {
     use crate::config::loader::{Mode, parse_with_env};
     use std::path::Path;
 
-    fn config(extra: &str, headers: &str, url: &str, routes: &str) -> Config {
+    fn config(headers: &str, url: &str, routes: &str) -> Config {
         let yaml = format!(
             "version: 1
-kafka: {{ brokers: 'k:9092', extra: {extra} }}
+rabbitmq: {{ url_env: URL, exchange: test }}
 topics: {{ image: {{ upstream: media }} }}
 routes: {routes}
 upstreams:
@@ -133,7 +114,6 @@ upstreams:
     #[test]
     fn an_expanded_credential_in_an_upstream_header_is_not_printed() {
         let c = config(
-            "{}",
             "{ authorization: 'Bearer ${MEDIA_API_KEY}', x-trace: trace-value-7 }",
             "http://media:8000",
             "[ { topic: image } ]",
@@ -178,27 +158,8 @@ upstreams:
     }
 
     #[test]
-    fn kafka_properties_that_hold_secrets_are_not_printed_and_the_rest_are() {
-        let c = config(
-            "{ ssl.key.password: kp-1, sasl.oauthbearer.client.secret: cs-2, ssl.key.pem: pem-3, \
-             sasl.jaas.config: jaas-4, ssl.keystore.password: ks-5, fetch.max.bytes: '1048576', \
-             enable.idempotence: 'true' }",
-            "{}",
-            "http://media:8000",
-            "[ { topic: image } ]",
-        );
-        let out = printed(&c);
-        for secret in ["kp-1", "cs-2", "pem-3", "jaas-4", "ks-5"] {
-            assert!(!out.contains(secret), "Kafka secret leaked in output");
-        }
-        assert!(out.contains("fetch.max.bytes: '1048576'"), "{out}");
-        assert!(out.contains("enable.idempotence: 'true'"), "{out}");
-    }
-
-    #[test]
     fn a_route_matching_on_a_credential_header_does_not_print_it_but_others_are_shown() {
         let c = config(
-            "{}",
             "{}",
             "http://media:8000",
             "[ { match: { headers: [{ name: authorization, equals: 'Bearer premium-9' }, \

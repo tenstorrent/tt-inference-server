@@ -19,9 +19,8 @@ namespace tt::utils::media_url {
  *  connection is made. `deadline` is shared by all the URLs of one request, as
  *  in Python. Throws MediaUrlError: Policy (400), TooLarge (413), Fetch (422).
  *
- *  The body is read whole and then compared with `maxBytes` (a `Content-Length`
- *  over the cap is refused first, but the HTTP client does not stream), so the
- *  allowed list is what keeps a hostile origin out. */
+ * Reject an oversized Content-Length and stop receiving as soon as a
+ * write would exceed maxBytes, including chunked and close-delimited bodies. */
 std::string downloadMediaUrl(const std::string& url, const std::string& kind,
                              const Config& config,
                              std::chrono::steady_clock::time_point deadline);

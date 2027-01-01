@@ -4,7 +4,7 @@
 //! The envelope: how an HTTP call travels over the bus, and how its result
 //! comes back.
 //!
-//! An envelope is one Kafka record. The **value is the HTTP body, byte for
+//! RabbitMQ carries one envelope per message. The **value is the HTTP body, byte for
 //! byte**: it is never parsed, re-encoded or base64-wrapped, so a 30 MB image
 //! request costs one copy into the producer's buffer and nothing else, and
 //! `rpk topic consume` shows exactly what the client sent. Everything else is
@@ -20,7 +20,8 @@
 //! | `tt-path`, `tt-query`  | the target, normalized path and raw query          |
 //! | `tt-route`             | the route that chose the topic (diagnostic)        |
 //! | `tt-deadline`          | unix ms after which nobody is waiting              |
-//! | `tt-reply-topic`/`-partition`/`-to` | where the completion goes and for whom |
+//! | `tt-reply-topic`/`-to` | reply routing prefix and sender instance |
+//! | `tt-job`, `tt-probe`   | a call about a job: its kind, and the path that says whether a server holds the job |
 //! | `h-<name>`             | an HTTP request header                             |
 //!
 //! | completion header      | meaning                                            |
@@ -31,9 +32,13 @@
 //! | `tt-status`            | the inference server's HTTP status (502/504 if none) |
 //! | `tt-queue-ms`, `tt-exec-ms`, `tt-attempts`, `tt-processor` | timing and who ran it |
 //! | `tt-detail`            | human-readable reason when `outcome` is not `ok`   |
+//! | `tt-verdict`           | on the answer to a job call: what this server is to the job |
 //! | `h-<name>`             | an HTTP response header                            |
 //!
 //! The completion's value is the response body, again untouched.
+//!
+//! A third kind, `presence`, has no value: a processor that answers job calls
+//! says with it, every little while, that it is there (`tt-processor`).
 
 use std::sync::Arc;
 
@@ -55,7 +60,6 @@ pub mod key {
     pub const ROUTE: &str = "tt-route";
     pub const DEADLINE: &str = "tt-deadline";
     pub const REPLY_TOPIC: &str = "tt-reply-topic";
-    pub const REPLY_PARTITION: &str = "tt-reply-partition";
     pub const REPLY_TO: &str = "tt-reply-to";
     pub const OUTCOME: &str = "tt-outcome";
     pub const STATUS: &str = "tt-status";
@@ -64,12 +68,17 @@ pub mod key {
     pub const ATTEMPTS: &str = "tt-attempts";
     pub const PROCESSOR: &str = "tt-processor";
     pub const DETAIL: &str = "tt-detail";
+    pub const JOB: &str = "tt-job";
+    pub const PROBE: &str = "tt-probe";
+    pub const POLL_OWNER: &str = "tt-poll-owner";
+    pub const VERDICT: &str = "tt-verdict";
     /// Prefix of record headers that are HTTP headers.
     pub const HTTP_PREFIX: &str = "h-";
 }
 
 const KIND_REQUEST: &str = "request";
-const KIND_COMPLETION: &str = "completion";
+pub(crate) const KIND_COMPLETION: &str = "completion";
+const KIND_PRESENCE: &str = "presence";
 
 /// The longest `tt-detail` a completion carries; it is for humans and logs.
 const MAX_DETAIL: usize = 512;
@@ -162,12 +171,10 @@ fn push_http_headers(out: &mut Headers, headers: &[(HeaderName, HeaderValue)]) {
     }
 }
 
-/// Where a completion goes: one partition of the completions topic, and the
-/// sender instance that reads it.
+/// RabbitMQ routes replies to the sender instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyAddress {
     pub topic: Arc<str>,
-    pub partition: i32,
     pub instance: Arc<str>,
 }
 
@@ -185,6 +192,20 @@ pub struct RequestEnvelope {
     pub reply: ReplyAddress,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Bytes,
+    /// Set on a call about a job, which every processor reads.
+    pub job: Option<JobCall>,
+}
+
+/// A call about a job that exists somewhere: every processor gets it and
+/// answers for the inference server it stands in front of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobCall {
+    /// A call for one job. `probe` is the read-only path that answers 2xx on
+    /// the server that holds the job; `None` when the call is that question
+    /// itself.
+    One { probe: Option<String> },
+    /// The list of jobs: every server answers with its own.
+    List,
 }
 
 impl RequestEnvelope {
@@ -211,22 +232,33 @@ impl RequestEnvelope {
             Bytes::copy_from_slice(self.reply.topic.as_bytes()),
         );
         h.push(
-            key::REPLY_PARTITION,
-            Bytes::from(self.reply.partition.to_string()),
-        );
-        h.push(
             key::REPLY_TO,
             Bytes::copy_from_slice(self.reply.instance.as_bytes()),
         );
+        match self.job {
+            None => {}
+            Some(JobCall::List) => h.push(key::JOB, Bytes::from_static(b"list")),
+            Some(JobCall::One { probe }) => {
+                h.push(key::JOB, Bytes::from_static(b"one"));
+                if let Some(probe) = probe {
+                    h.push(key::PROBE, Bytes::from(probe));
+                }
+            }
+        }
         push_http_headers(&mut h, &self.headers);
         OutRecord {
             topic,
-            partition: None,
             key: id,
             headers: h,
             payload: self.body,
             timestamp_ms,
         }
+    }
+
+    /// Whether a record is a request at all, without decoding it: the topic of
+    /// job calls also carries the processors' presence.
+    pub fn is_request(d: &Delivery) -> bool {
+        d.headers.get_str(key::KIND) == Some(KIND_REQUEST)
     }
 
     pub fn from_delivery(d: &Delivery) -> Result<Self, EnvelopeError> {
@@ -246,9 +278,22 @@ impl RequestEnvelope {
             query,
             route: h.get_str(key::ROUTE).map(str::to_string),
             deadline_ms: number(h, key::DEADLINE)?,
-            reply: reply_address(h)?,
+            reply: reply_address(d)?,
             headers: http_headers(h)?,
             body: d.payload.clone(),
+            job: match h.get_str(key::JOB) {
+                None => None,
+                Some("list") => Some(JobCall::List),
+                Some("one") => {
+                    let probe = h.get_str(key::PROBE).map(str::to_string);
+                    if let Some(p) = &probe {
+                        http::uri::PathAndQuery::try_from(p.as_str())
+                            .map_err(|e| invalid(key::PROBE, e))?;
+                    }
+                    Some(JobCall::One { probe })
+                }
+                Some(other) => return Err(invalid(key::JOB, format!("unknown kind {other:?}"))),
+            },
         };
         // The target ends up in a URI; refuse what a URI cannot hold now,
         // not when the call is made.
@@ -267,18 +312,14 @@ impl RequestEnvelope {
     /// Whatever can be recovered of an envelope that does not decode, so the
     /// processor can still tell the caller instead of leaving it to time out.
     pub fn salvage_reply(d: &Delivery) -> Option<(Uuid, ReplyAddress)> {
-        Some((parse_id(&d.headers).ok()?, reply_address(&d.headers).ok()?))
+        Some((parse_id(&d.headers).ok()?, reply_address(d).ok()?))
     }
 }
 
-fn reply_address(h: &Headers) -> Result<ReplyAddress, EnvelopeError> {
-    let partition: i32 = number(h, key::REPLY_PARTITION)?;
-    if partition < 0 {
-        return Err(invalid(key::REPLY_PARTITION, "must not be negative"));
-    }
+fn reply_address(d: &Delivery) -> Result<ReplyAddress, EnvelopeError> {
+    let h = &d.headers;
     Ok(ReplyAddress {
         topic: text(h, key::REPLY_TOPIC)?.into(),
-        partition,
         instance: text(h, key::REPLY_TO)?.into(),
     })
 }
@@ -321,6 +362,77 @@ impl Outcome {
     }
 }
 
+/// What an inference server is to the job a call is about, as its processor
+/// found out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Verdict {
+    /// It holds the job; the completion is its answer to the call.
+    Owner,
+    /// It does not have the job; the completion is its "not found".
+    NotMine,
+    /// It refused the caller (401/403) before saying anything about the job.
+    Denied,
+    /// It could not say: unreachable, or an answer that is neither.
+    Unknown,
+    /// Its own list of jobs.
+    List,
+}
+
+impl Verdict {
+    pub const ALL: [Verdict; 5] = [
+        Verdict::Owner,
+        Verdict::NotMine,
+        Verdict::Denied,
+        Verdict::Unknown,
+        Verdict::List,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::NotMine => "not_mine",
+            Self::Denied => "denied",
+            Self::Unknown => "unknown",
+            Self::List => "list",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// "I am here", from a processor that answers job calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presence {
+    pub processor: String,
+}
+
+impl Presence {
+    pub fn to_record(&self, topic: Arc<str>, timestamp_ms: i64) -> OutRecord {
+        let mut h = Headers::with_capacity(3);
+        h.push(key::VERSION, Bytes::from_static(VERSION.as_bytes()));
+        h.push(key::KIND, Bytes::from_static(KIND_PRESENCE.as_bytes()));
+        let who = Bytes::copy_from_slice(self.processor.as_bytes());
+        h.push(key::PROCESSOR, who.clone());
+        OutRecord {
+            topic,
+            key: who,
+            headers: h,
+            payload: Bytes::new(),
+            timestamp_ms,
+        }
+    }
+
+    /// `None` for any other kind of record.
+    pub fn from_delivery(d: &Delivery) -> Option<Self> {
+        check_preamble(&d.headers, KIND_PRESENCE).ok()?;
+        Some(Self {
+            processor: d.headers.get_str(key::PROCESSOR)?.to_string(),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Completion {
     pub id: Uuid,
@@ -335,6 +447,8 @@ pub struct Completion {
     pub attempts: u32,
     pub processor: String,
     pub detail: Option<String>,
+    /// Set on the answer to a job call.
+    pub verdict: Option<Verdict>,
 }
 
 impl Completion {
@@ -372,10 +486,15 @@ impl Completion {
                 Bytes::copy_from_slice(truncated_utf8(detail, MAX_DETAIL).as_bytes()),
             );
         }
+        if let Some(verdict) = self.verdict {
+            h.push(
+                key::VERDICT,
+                Bytes::from_static(verdict.as_str().as_bytes()),
+            );
+        }
         push_http_headers(&mut h, &self.headers);
         OutRecord {
             topic: to.topic.clone(),
-            partition: Some(to.partition),
             key: id,
             headers: h,
             payload: self.body.clone(),
@@ -384,7 +503,7 @@ impl Completion {
     }
 
     /// Which sender instance a completion is for, without decoding the rest.
-    /// Senders sharing a partition use it to skip each other's completions.
+    /// Verify the sender instance before processing the completion.
     pub fn addressee(d: &Delivery) -> Option<&str> {
         d.headers.get_str(key::REPLY_TO)
     }
@@ -416,6 +535,13 @@ impl Completion {
                 .unwrap_or(1),
             processor: h.get_str(key::PROCESSOR).unwrap_or_default().to_string(),
             detail: h.get_str(key::DETAIL).map(str::to_string),
+            verdict: match h.get_str(key::VERDICT) {
+                None => None,
+                Some(v) => Some(
+                    Verdict::parse(v)
+                        .ok_or_else(|| invalid(key::VERDICT, format!("unknown verdict {v:?}")))?,
+                ),
+            },
         })
     }
 }
@@ -438,7 +564,6 @@ mod tests {
     fn reply() -> ReplyAddress {
         ReplyAddress {
             topic: "request-portal.completions".into(),
-            partition: 7,
             instance: "sender-a".into(),
         }
     }
@@ -471,18 +596,34 @@ mod tests {
                 ),
             ],
             body: Bytes::from_static(b"{\"prompt\":\"a cat\"}"),
+            job: None,
         }
     }
 
     fn delivered(r: OutRecord) -> Delivery {
         Delivery {
-            partition: 3,
-            offset: 42,
+            delivery_tag: 42,
             timestamp_ms: Some(r.timestamp_ms),
             key: Some(r.key),
             headers: r.headers,
             payload: r.payload,
         }
+    }
+
+    #[test]
+    fn rabbit_request_and_completion_need_no_partition() {
+        let req = request();
+        let d = delivered(req.clone().into_record("image".into(), 1));
+        assert!(d.headers.get("tt-reply-partition").is_none());
+        assert_eq!(RequestEnvelope::from_delivery(&d).unwrap().reply, req.reply);
+        assert_eq!(RequestEnvelope::salvage_reply(&d).unwrap().1, req.reply);
+        assert!(
+            completion()
+                .to_record(&req.reply, 2)
+                .headers
+                .get("tt-reply-partition")
+                .is_none()
+        );
     }
 
     #[test]
@@ -538,7 +679,6 @@ mod tests {
         assert_eq!(get(key::VERSION), "1");
         assert_eq!(get(key::KIND), "request");
         assert_eq!(get(key::METHOD), "POST");
-        assert_eq!(get(key::REPLY_PARTITION), "7");
         assert_eq!(get("h-content-type"), "application/json");
         let tags: Vec<_> = record
             .headers
@@ -573,7 +713,6 @@ mod tests {
             key::PATH,
             key::DEADLINE,
             key::REPLY_TOPIC,
-            key::REPLY_PARTITION,
             key::REPLY_TO,
         ] {
             assert_eq!(
@@ -620,8 +759,6 @@ mod tests {
             (key::PATH, b"/a b"),
             (key::PATH, b"/a\r\nHost: evil"),
             (key::DEADLINE, b"soon"),
-            (key::REPLY_PARTITION, b"-1"),
-            (key::REPLY_PARTITION, b"x"),
             (key::ID, b"not-a-uuid"),
             ("h-x-tag", b"line\nbreak"),
         ] {
@@ -686,19 +823,15 @@ mod tests {
             attempts: 2,
             processor: "proc-1".into(),
             detail: None,
+            verdict: None,
         }
     }
 
     #[test]
-    fn completion_round_trips_and_is_addressed_to_the_reply_partition() {
+    fn completion_round_trips_and_is_addressed_to_the_sender() {
         let c = completion();
         let record = c.to_record(&reply(), 9);
         assert_eq!(&*record.topic, "request-portal.completions");
-        assert_eq!(
-            record.partition,
-            Some(7),
-            "explicit partition: the sender reads that one"
-        );
         assert_eq!(record.payload, c.body);
 
         let d = delivered(record);
@@ -776,5 +909,68 @@ mod tests {
             assert_eq!(Outcome::parse(o.as_str()), Some(o));
         }
         assert_eq!(Outcome::parse("nope"), None);
+    }
+
+    #[test]
+    fn a_job_call_and_its_verdict_survive_the_bus() {
+        let d = |record: OutRecord| Delivery {
+            delivery_tag: 1,
+            timestamp_ms: Some(record.timestamp_ms),
+            key: Some(record.key),
+            headers: record.headers,
+            payload: record.payload,
+        };
+        for job in [
+            None,
+            Some(JobCall::List),
+            Some(JobCall::One { probe: None }),
+            Some(JobCall::One {
+                probe: Some("/v1/jobs/abc".into()),
+            }),
+        ] {
+            let env = RequestEnvelope {
+                id: Uuid::now_v7(),
+                method: Method::DELETE,
+                path: "/v1/jobs/abc".into(),
+                query: None,
+                route: Some("jobs".into()),
+                deadline_ms: 5,
+                reply: reply(),
+                headers: Vec::new(),
+                body: Bytes::new(),
+                job: job.clone(),
+            };
+            let delivery = d(env.into_record("request-portal.jobs".into(), 1));
+            assert!(RequestEnvelope::is_request(&delivery));
+            assert_eq!(Presence::from_delivery(&delivery), None);
+            assert_eq!(RequestEnvelope::from_delivery(&delivery).unwrap().job, job);
+        }
+
+        for verdict in Verdict::ALL.into_iter().map(Some).chain([None]) {
+            let completion = Completion {
+                id: Uuid::now_v7(),
+                reply_to: "sender-0".into(),
+                outcome: Outcome::Ok,
+                status: 404,
+                headers: Vec::new(),
+                body: Bytes::from_static(b"{}"),
+                queue_ms: None,
+                exec_ms: Some(1),
+                attempts: 1,
+                processor: "p-1".into(),
+                detail: None,
+                verdict,
+            };
+            let back = Completion::from_delivery(&d(completion.to_record(&reply(), 1))).unwrap();
+            assert_eq!(back.verdict, verdict);
+            assert_eq!(back.processor, "p-1");
+        }
+
+        let here = Presence {
+            processor: "p-1".into(),
+        };
+        let delivery = d(here.to_record("request-portal.jobs".into(), 1));
+        assert!(!RequestEnvelope::is_request(&delivery));
+        assert_eq!(Presence::from_delivery(&delivery), Some(here));
     }
 }

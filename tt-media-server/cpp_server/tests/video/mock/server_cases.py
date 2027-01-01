@@ -34,6 +34,7 @@ import os
 import sys
 import time
 import urllib.parse
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import contract_cases as cc  # noqa: E402
@@ -1175,6 +1176,20 @@ def start_media_server():
                 self.send(302, headers={"Location": "/loop.png"})
             elif path == "/missing.png":
                 self.send(404, b"gone")
+            elif path == "/chunked.png":
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                # Leave the stream unfinished. Waiting for EOF instead of
+                # enforcing the cap while reading would give a fetch error.
+                try:
+                    for _ in range(33):
+                        self.wfile.write(b"10000\r\n" + b"x" * 65536 + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             elif path == "/huge.png":
                 self.send(200, b"\0" * 3_000_000, {"Content-Type": "image/png"})
             elif path == "/page.png":
@@ -1276,6 +1291,15 @@ def check_media_url(base, token):
         expect(
             base,
             token,
+            "media url: a chunked body over the cap is 413",
+            I2V,
+            body(f"{here}/chunked.png"),
+            413,
+            "download cap",
+        )
+        expect(
+            base,
+            token,
             "media url: an HTML page is 422 by its content type",
             I2V,
             body(f"{here}/page.png"),
@@ -1363,6 +1387,8 @@ def check_media_url(base, token):
 WAN_GENERATIONS = "/v1/generations/wan-ai/wan2.2-i2v-a14b"
 H3_LIGHTX2V_GENERATIONS = "/v1/generations/lightx2v/minimax-h3-ref2va-lightx2v"
 H3_GENERATIONS = "/v1/generations/minimaxai/minimax-h3-ref2va"
+H3_FASTH3_OMNI_GENERATIONS = "/v1/generations/fastvideo/minimax-h3-ref2va-fasth3-omni"
+H3_T2VA_FASTH3_GENERATIONS = "/v1/generations/fastvideo/minimax-h3-t2va-fasth3"
 LTX_GENERATIONS = "/v1/generations/lightricks/ltx-2.3-fast"
 
 
@@ -1746,7 +1772,17 @@ def wan_generations_body():
     }
 
 
-def check_s3_publish(base, token, store_url):
+def hide_mock_clip(directory, expected):
+    """Only touch the single mock output produced in this isolated phase."""
+    clips = list(directory.glob("mock-*.mp4"))
+    if len(clips) != 1 or not expected or clips[0].read_bytes() != expected:
+        note(False, "identify the mock output", f"found {len(clips)} clips")
+        return False
+    clips[0].rename(clips[0].with_suffix(".hidden"))
+    return True
+
+
+def check_s3_publish(base, token, store_url, directory):
     """OUTPUT_STORE=s3: the output URL is a presigned GET of the stored mp4."""
     status, job = expect(
         base,
@@ -1795,8 +1831,22 @@ def check_s3_publish(base, token, store_url):
         f"status={code} listed={len(mine)}",
     )
 
+    if directory and hide_mock_clip(directory, local):
+        path = f"/v1/jobs/{jid}"
+        code, _, after = raw(base, "GET", path, token=token)
+        url = (after.get("outputs") or [{}])[0].get("url", "")
+        note(
+            code == 200
+            and after.get("status") == "completed"
+            and url.startswith(f"{store_url}/")
+            and fetch_presigned(url) == (200, local)
+            and fetch_bytes(base, path + "/content/0", token)[0] == 404,
+            "s3: polling still returns a readable S3 URL after local loss",
+            f"poll status={code}",
+        )
 
-def check_s3_upload_fails(base, token):
+
+def check_s3_upload_fails(base, token, directory):
     """OUTPUT_STORE=s3 with a missing bucket: the job completes and serves the
     local copy."""
     status, job = expect(
@@ -1829,6 +1879,30 @@ def check_s3_upload_fails(base, token):
         f"status={status} bytes={len(data)}",
     )
 
+    if directory and hide_mock_clip(directory, data):
+        path = f"/v1/jobs/{jid}"
+        code, _, listed = raw(base, "GET", "/v1/jobs", token=token)
+        poll, _, failed = raw(base, "GET", path, token=token)
+        note(
+            code == poll == 200
+            and isinstance(listed, list)
+            and failed in listed
+            and failed.get("status") == "failed"
+            and failed.get("error", {}).get("code") == "output_lost"
+            and failed.get("expires_at") == done["expires_at"]
+            and "outputs" not in failed
+            and fetch_bytes(base, path + "/content/0", token)[0] == 409,
+            "s3-fail: list and poll report a lost fallback without an output URL",
+            f"list={code} poll={poll} status={failed.get('status')}",
+        )
+        deleted, _, _ = raw(base, "DELETE", path, token=token)
+        after, _, _ = raw(base, "GET", path, token=token)
+        note(
+            deleted == 200 and after == 404,
+            "s3-fail: a lost job can still be deleted",
+            f"delete={deleted} poll={after}",
+        )
+
 
 def check_h3_generations(base, token):
     """MiniMax-H3 Ref2VA deployment: the generations API the benchmark uses."""
@@ -1849,6 +1923,15 @@ def check_h3_generations(base, token):
         token,
         "generations ref2va: the LightX2V route is not served by the base runner",
         H3_LIGHTX2V_GENERATIONS,
+        body,
+        404,
+        "does not serve that model",
+    )
+    expect(
+        base,
+        token,
+        "generations ref2va: the FastH3-Omni route is not served by the base runner",
+        H3_FASTH3_OMNI_GENERATIONS,
         body,
         404,
         "does not serve that model",
@@ -2093,6 +2176,15 @@ def check_fl2va_generations(base, token):
         404,
         "does not serve that model",
     )
+    expect(
+        base,
+        token,
+        "generations fl2va: the text-only FastH3 route is not served by FL2VA",
+        H3_T2VA_FASTH3_GENERATIONS,
+        {"prompt": "p"},
+        404,
+        "does not serve that model",
+    )
     # An adaptive output follows its keyframe (320x256 -> 960x768); a ratio
     # sets the canvas of a text-only one.
     check_h3_output(
@@ -2205,6 +2297,11 @@ def main():
         ],
     )
     parser.add_argument(
+        "--mock-output-dir",
+        type=Path,
+        help="isolated mock runner directory for local loss checks (s3, s3-fail)",
+    )
+    parser.add_argument(
         "--store-url",
         default="",
         help="S3_ENDPOINT_URL/S3_BUCKET of the server (phase s3)",
@@ -2258,9 +2355,9 @@ def main():
         elif args.phase == "ltx":
             check_ltx_generations(base, token)
         elif args.phase == "s3":
-            check_s3_publish(base, token, args.store_url)
+            check_s3_publish(base, token, args.store_url, args.mock_output_dir)
         elif args.phase == "s3-fail":
-            check_s3_upload_fails(base, token)
+            check_s3_upload_fails(base, token, args.mock_output_dir)
     print(f"\n{cc.PASS} passed, {cc.FAIL} failed")
     return 0 if cc.FAIL == 0 else 1
 

@@ -19,7 +19,10 @@ orchestration) stays inside llm_module.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
@@ -35,13 +38,69 @@ from llm_module import (
     ServerController,
 )
 from llm_module.runner import RunnerResult
-from utils.pinned_artifacts import resolve_tokenizer
+from utils.pinned_artifacts import get_pinned_revision, resolve_tokenizer
 from workflow_module import accept_blocks
 
 from .._test_common import report_model_fields
 from ..context import MediaContext
 
 logger = logging.getLogger(__name__)
+
+
+def _pinned_benchmark_tokenizer(model_spec, driver: LLMDriver, output_dir: Path) -> str:
+    """Opt-in ``metadata.benchmark_tokenizer_files``: a local directory with these
+    files of the pinned checkpoint revision, for the vLLM benchmark client's
+    ``--tokenizer``. Without the key: "" (the client loads the tokenizer by repo
+    name). Needs matching checkpoint/tokenizer revision pins."""
+    names = (getattr(model_spec, "metadata", {}) or {}).get("benchmark_tokenizer_files")
+    if names is None:
+        return ""
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(
+            isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_][\w.-]*", name)
+            for name in names
+        )
+    ):
+        raise ValueError(
+            f"metadata.benchmark_tokenizer_files must be a non-empty list of file names, got {names!r}"
+        )
+    if driver.name != "vllm":
+        raise ValueError("metadata.benchmark_tokenizer_files requires the vLLM client")
+    try:
+        revision = get_pinned_revision(model_spec, required=True)
+    except ValueError as exc:
+        raise ValueError(
+            "metadata.benchmark_tokenizer_files requires matching checkpoint/tokenizer revision pins"
+        ) from exc
+    from huggingface_hub import snapshot_download
+
+    path = Path(
+        snapshot_download(
+            repo_id=model_spec.hf_model_repo,
+            revision=revision,
+            allow_patterns=sorted(names),
+        )
+    )
+    # The same evidence record as utils.pinned_artifacts.resolve_tokenizer.
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "tokenizer_identity.json").write_text(
+        json.dumps(
+            {
+                "repo": model_spec.hf_model_repo,
+                "revision": revision,
+                "path": str(path),
+                "sha256": {
+                    name: hashlib.sha256((path / name).read_bytes()).hexdigest()
+                    for name in sorted(names)
+                },
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    return str(path)
 
 
 def run_llm_performance(
@@ -75,6 +134,9 @@ def run_llm_performance(
         if driver.name != "vllm":
             raise ValueError("Fixed token-timing references require the vLLM client")
         tokenizer = resolve_tokenizer(ctx.model_spec, output_dir, require_hashes=True)
+    benchmark_tokenizer = _pinned_benchmark_tokenizer(
+        ctx.model_spec, driver, output_dir
+    )
 
     server = ServerConnection(
         base_url=server_base_url,
@@ -84,6 +146,7 @@ def run_llm_performance(
         auth_token=auth_token,
         is_remote=ctx.remote_server,
         tokenizer_trust_remote_code=tokenizer_trust_remote_code,
+        benchmark_tokenizer=benchmark_tokenizer,
     )
     device_label = ctx.device.name if hasattr(ctx.device, "name") else str(ctx.device)
     context = DriverContext(output_dir=output_dir, device=device_label, goodput=goodput)

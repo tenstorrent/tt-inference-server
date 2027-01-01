@@ -165,13 +165,13 @@ mod tests {
             attempts: 1,
             processor: "processor".into(),
             detail: None,
+            verdict: None,
         }
     }
 
     fn reply() -> ReplyAddress {
         ReplyAddress {
             topic: "completions".into(),
-            partition: 0,
             instance: "sender".into(),
         }
     }

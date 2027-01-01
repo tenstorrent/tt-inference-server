@@ -23,8 +23,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use tokio::sync::watch;
 
 use crate::bus::Bus;
-use crate::bus::admin::{self, Status};
-use crate::bus::kafka::KafkaBus;
+use crate::bus::rabbit::RabbitBus;
 use crate::config::model::Config;
 use crate::config::{Mode, load_path, redact};
 use crate::http::admin::Admin;
@@ -52,7 +51,7 @@ struct ConfigArg {
 #[command(
     name = "request-portal",
     version,
-    about = "A durable request queue in front of inference servers, on Redpanda/Kafka"
+    about = "A durable request queue in front of inference servers, on RabbitMQ"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -68,6 +67,19 @@ enum CheckMode {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect and recover dead letters.
+    Dlq {
+        #[arg(
+            short,
+            long,
+            global = true,
+            env = "REQUEST_PORTAL_CONFIG",
+            default_value = "config/request-portal.yml"
+        )]
+        config: PathBuf,
+        #[command(subcommand)]
+        command: DlqCommand,
+    },
     /// Sender mode: look like an inference server, queue every request, answer with its result.
     Sender {
         #[command(flatten)]
@@ -90,8 +102,7 @@ enum Command {
         #[arg(long, value_enum, default_value = "both")]
         mode: CheckMode,
         /// Also print the effective configuration, defaults included. Values
-        /// that can be secrets (upstream headers, credentials in URLs, Kafka
-        /// properties such as passwords) are shown as `<redacted>`.
+        /// that can be secrets (upstream headers, credentials in URLs) are redacted.
         #[arg(long)]
         print: bool,
     },
@@ -116,22 +127,140 @@ enum Command {
 
 #[derive(Subcommand)]
 enum TopicsCommand {
-    /// Create the missing topics (and the completions topic); leave existing ones alone.
+    /// Declare the direct exchange, quorum queues and bindings.
     Create {
         #[command(flatten)]
         config: ConfigArg,
     },
-    /// Report which topics exist. Exits non-zero if one is missing or its
-    /// message-size limit is too small for the configured bodies.
+    /// Passively check the exchange and queues and report ready message counts.
     List {
         #[command(flatten)]
         config: ConfigArg,
     },
 }
 
+#[derive(Subcommand)]
+enum DlqCommand {
+    /// Read the local failure index without consuming DLQ messages.
+    List,
+    /// Show the replay chain and any recovered submission ID.
+    Inspect {
+        #[arg(long)]
+        id: uuid::Uuid,
+    },
+    /// Publish one eligible successor, or check without changing state.
+    Replay {
+        #[arg(long)]
+        id: uuid::Uuid,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Run the dedicated opt-in consumer.
+    Worker,
+}
+
+fn dlq(path: PathBuf, command: DlqCommand) -> anyhow::Result<()> {
+    use crate::processor::replay::{Decision, Letter, Replay};
+    let cfg = load_path(&path, Mode::Processor)?;
+    let _log = logging::init(&cfg.logging);
+    if matches!(command, DlqCommand::Worker) && !cfg.dlq_replay.enabled {
+        bail!("automatic replay is disabled");
+    }
+    runtime(cfg.processor.worker_threads, "dlq-replay")?.block_on(async move {
+        if let DlqCommand::Inspect { id } = command
+            && let Some(dir) = cfg.processor.retry_journal_dir.as_deref()
+        {
+            let chain = Replay::inspect_journal(dir, id).await?;
+            if chain[0]["state"] != "unobserved" && chain[0]["state"] != "terminal_unverified" {
+                println!("{chain}");
+                return Ok(());
+            }
+        }
+        let metrics = Metrics::new("dlq-replay");
+        cfg.processor
+            .dead_letter_topic
+            .as_ref()
+            .context("missing dead_letter_topic")?;
+        let (id, dry) = match command {
+            DlqCommand::Worker => {
+                crate::processor::replay::validate_storage(&cfg)?;
+                let (tx, rx) = watch::channel(false);
+                let (bus, fatal, _probe) = crate::bus::connect(&cfg, rx.clone()).await?;
+                let producer = bus.producer();
+                let service = Arc::new(Replay::new(cfg, bus, &metrics));
+                let ready = move || {
+                    if producer.healthy() {
+                        Ok(())
+                    } else {
+                        Err("broker unavailable".to_owned())
+                    }
+                };
+                let _admin = spawn_admin(
+                    &service.config.dlq_replay.admin_listen,
+                    Admin::new(metrics, ready, serde_json::json!({"mode":"dlq-replay"})),
+                    rx.clone(),
+                )?;
+                let worker = service.worker(rx);
+                tokio::pin!(worker);
+                tokio::select! {
+                    result=&mut worker=>return result,
+                    reason=fatal.tripped()=>return Err(fatal_exit(reason)),
+                    _=wait_for_termination()=>{tx.send_replace(true);}
+                }
+                return worker.await;
+            }
+            DlqCommand::List => {
+                let dir = cfg
+                    .processor
+                    .retry_journal_dir
+                    .as_ref()
+                    .context("missing journal")?;
+                let mut entries = tokio::fs::read_dir(dir).await?;
+                while let Some(entry) = entries.next_entry().await? {
+                    if let Some(id) = entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|s| s.strip_suffix(".letter"))
+                        .and_then(|s| s.parse().ok())
+                    {
+                        let letter = Letter::indexed(&cfg, id).await?;
+                        println!("{}", serde_json::json!(letter));
+                    }
+                }
+                return Ok(());
+            }
+            DlqCommand::Inspect { id } => (id, None),
+            DlqCommand::Replay { id, dry_run } => (id, Some(dry_run)),
+        };
+        let letter = Letter::indexed(&cfg, id).await?;
+        let Some(dry_run) = dry else {
+            println!("{}", serde_json::json!(letter));
+            return Ok(());
+        };
+        crate::processor::replay::validate_storage(&cfg)?;
+        let bus: Arc<dyn Bus> = if dry_run {
+            // Offline validation must have no publishing capability.
+            Arc::new(crate::bus::memory::MemoryBus::new(&cfg.completions.topic))
+        } else {
+            RabbitBus::connect(&cfg).await?
+        };
+        let service = Replay::new(cfg, bus, &metrics);
+        let decision = service.replay(&letter, dry_run).await?;
+        println!("{}", serde_json::json!({"id":id,"decision":decision}));
+        if !matches!(
+            decision,
+            Decision::Eligible | Decision::Published(_) | Decision::Duplicate(_)
+        ) {
+            bail!("request is not eligible for replay");
+        }
+        Ok(())
+    })
+}
+
 pub fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Dlq { config, command } => dlq(config, command),
         Command::Sender { config } => run_sender(config.config),
         Command::Processor { config, topics } => run_processor(config.config, topics),
         Command::Check {
@@ -184,12 +313,12 @@ async fn wait_for_termination() {
     }
 }
 
-/// A Kafka client failed in a way it cannot recover from. Leave with an error
+/// A RabbitMQ client failed in a way it cannot recover from. Leave with an error
 /// so that the supervisor restarts this instance, rather than keep answering
 /// `/readyz` with 200 while one of its clients is dead.
 fn fatal_exit(reason: String) -> anyhow::Error {
-    tracing::error!(%reason, "a Kafka client failed unrecoverably; exiting so that this instance is restarted");
-    anyhow::anyhow!("fatal Kafka client error: {reason}")
+    tracing::error!(%reason, "a broker client failed unrecoverably; exiting so that this instance is restarted");
+    anyhow::anyhow!("fatal broker client error: {reason}")
 }
 
 /// Serve the admin endpoints until `stop`. `None` disables them.
@@ -223,10 +352,8 @@ fn run_sender(config_path: PathBuf) -> anyhow::Result<()> {
 
 async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
     let metrics = Metrics::new("sender");
-    let bus = KafkaBus::connect(&config, &instance)?;
-    let fatal = bus.fatal();
     let (probe_stop, probe_rx) = watch::channel(false);
-    let probe = bus.spawn_health_probe(probe_rx);
+    let (bus, fatal, probe) = crate::bus::connect(&config, probe_rx).await?;
 
     // The admin port comes up first so an instance that is still waiting for
     // its topics answers /healthz and says why it is not ready.
@@ -248,6 +375,7 @@ async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
             "topic": r.topic,
         })).collect::<Vec<_>>(),
         "completions_topic": config.completions.topic,
+        "job_routes": config.jobs.iter().flat_map(|j| &j.routes).map(|r| &r.name).collect::<Vec<_>>(),
     });
     let (admin_stop, admin_rx) = watch::channel(false);
     let admin = spawn_admin(
@@ -259,10 +387,13 @@ async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
     let Started {
         sender,
         completions,
+        presence,
     } = sender::start(&config, bus.as_ref(), &metrics, &instance).await?;
     let _ = running.set(sender.clone());
 
     let (pump_stop, pump_rx) = watch::channel(false);
+    let presence =
+        presence.map(|p| tokio::spawn(sender::pump_presence(sender.clone(), p, pump_rx.clone())));
     let pump = tokio::spawn(sender::pump(sender.clone(), completions, pump_rx));
 
     let listen: SocketAddr = config.sender.listen.parse().context("sender.listen")?;
@@ -297,6 +428,9 @@ async fn sender_main(config: Config, instance: String) -> anyhow::Result<()> {
     sender.close();
     let _ = pump_stop.send(true);
     let _ = pump.await;
+    if let Some(p) = presence {
+        let _ = p.await;
+    }
     bus.producer().flush(Duration::from_secs(10)).await;
     let _ = probe_stop.send(true);
     let _ = probe.await;
@@ -328,11 +462,8 @@ async fn processor_main(
     only: Option<Vec<String>>,
 ) -> anyhow::Result<()> {
     let metrics = Metrics::new("processor");
-    let kafka = KafkaBus::connect(&config, &instance)?;
-    let fatal = kafka.fatal();
     let (probe_stop, probe_rx) = watch::channel(false);
-    let probe = kafka.spawn_health_probe(probe_rx);
-    let bus: Arc<dyn Bus> = kafka;
+    let (bus, fatal, probe) = crate::bus::connect(&config, probe_rx).await?;
 
     let running: Arc<OnceLock<Arc<Processor>>> = Arc::default();
     let ready = {
@@ -346,7 +477,6 @@ async fn processor_main(
         "mode": "processor",
         "instance": instance,
         "version": env!("CARGO_PKG_VERSION"),
-        "consumer_group": config.processor.consumer_group,
     });
     let (admin_stop, admin_rx) = watch::channel(false);
     let admin = spawn_admin(
@@ -409,21 +539,22 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
         .max()
         .unwrap_or(0)
         .max(20);
+    let r = &config.rabbitmq;
+    println!("  RabbitMQ direct exchange {}", r.exchange);
+    println!(
+        "  Generation pull (basic.get) when model_ready and queue_size <= {}",
+        config.processor.queue_size_threshold
+    );
     for (name, t) in &config.topics {
         println!(
-            "  {name:<width$} {:>3} partitions  max message {:>10} B  upstream {:<10} concurrency {}",
-            t.partitions,
-            t.max_message_bytes.0,
-            t.upstream.as_deref().unwrap_or("-"),
+            "  {name:<width$} quorum queue  concurrency {}",
             t.concurrency
         );
     }
-    println!(
-        "  {:<width$} {:>3} partitions  max message {:>10} B  (completions: one partition per sender)",
-        config.completions.topic,
-        config.completions.partitions,
-        config.completions.max_message_bytes.0
-    );
+    if let Some(q) = &config.processor.dead_letter_topic {
+        println!("  {q:<width$} quorum queue (dead letters)");
+    }
+    println!("  {} exclusive reply queues", config.completions.topic);
     if !config.routes.is_empty() {
         println!("\nroutes (first match wins):");
         for (i, r) in config.routes.iter().enumerate() {
@@ -432,6 +563,21 @@ fn check(config_path: PathBuf, mode: CheckMode, print: bool) -> anyhow::Result<(
                 r.name.clone().unwrap_or_else(|| format!("route-{i}")),
                 r.topic,
                 serde_json::to_string(&r.matcher)?
+            );
+        }
+    }
+    if let Some(j) = &config.jobs {
+        println!(
+            "\njob routes (a call no route above takes; asked of every processor on {}):",
+            j.topic
+        );
+        for r in &j.routes {
+            println!(
+                "  {:<28} probe {}  paths {}  lists {}",
+                r.name,
+                r.probe,
+                r.paths.join(" "),
+                r.lists.join(" ")
             );
         }
     }
@@ -495,49 +641,32 @@ fn explain(
                 .unwrap_or(config.sender.request_timeout.0)
                 .as_secs()
         ),
-        None => println!("\ntopic: none -> the sender answers 404"),
+        None => {
+            let jobs = config
+                .jobs
+                .as_ref()
+                .map(|j| crate::jobs::JobRouteTable::build(&j.routes))
+                .transpose()
+                .map_err(|p| anyhow::anyhow!("invalid job routes:\n  - {}", p.join("\n  - ")))?;
+            match jobs.as_ref().and_then(|t| t.find(&normalized)) {
+                Some(crate::jobs::Hit::Job(route, job)) => println!(
+                    "\ntopic: none\njob route: {} (job {job}) -> every processor asks its server {}, the owner answers",
+                    route.name,
+                    route.probe_path(job)
+                ),
+                Some(crate::jobs::Hit::List(route)) => println!(
+                    "\ntopic: none\njob route: {} (a list) -> every processor's server is asked, the lists are joined",
+                    route.name
+                ),
+                None => println!("\ntopic: none -> the sender answers 404"),
+            }
+        }
     }
     Ok(())
 }
 
 fn topics(config_path: PathBuf, create: bool) -> anyhow::Result<()> {
     let config = load_path(&config_path, Mode::Admin)?;
-    let specs = admin::topic_specs(&config);
     let rt = runtime(1, "portal-admin")?;
-    let reports = rt.block_on(async {
-        if create {
-            admin::create_missing(&config, &specs).await
-        } else {
-            admin::inspect(&config, &specs).await
-        }
-    })?;
-
-    let mut problems = 0;
-    for r in &reports {
-        let (status, partitions) = match &r.status {
-            Status::Created => ("created".to_string(), r.spec.partitions as usize),
-            Status::Exists { partitions, .. } => ("exists".to_string(), *partitions),
-            Status::Missing => ("MISSING".to_string(), 0),
-        };
-        print!("{:<30} {status:<8} {partitions:>3} partitions", r.spec.name);
-        if let Some(w) = r.warning() {
-            print!("   WARNING: {w}");
-            problems += 1;
-        }
-        if r.status == Status::Missing {
-            problems += 1;
-        }
-        println!();
-    }
-    if problems > 0 {
-        bail!(
-            "{problems} problem(s){}",
-            if create {
-                ""
-            } else {
-                "; `request-portal topics create` fixes missing topics"
-            }
-        );
-    }
-    Ok(())
+    rt.block_on(async { RabbitBus::connect(&config).await?.topology(create).await })
 }

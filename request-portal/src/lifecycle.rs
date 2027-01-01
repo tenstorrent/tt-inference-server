@@ -58,14 +58,8 @@ pub fn random_instance_id(prefix: &str) -> String {
 
 /// Paces a consumer loop that is handed transient errors.
 ///
-/// librdkafka reports a broker outage as a stream of *events*, one per failed
-/// connection attempt, queued in front of the real messages. Treating each as a
-/// reason to pause (as a first version did, 200 ms each) turns a ten-second
-/// outage into a minute of backlog: the loop spends its time sleeping while the
-/// messages wait behind the errors. So an error costs nothing, the loop goes
-/// straight back to the queue, and it only slows down (10 ms) once errors keep
-/// coming without a single message in between, which is the sign of a broken
-/// consumer rather than of a burst of events.
+/// Drain bursts of transient errors without delaying queued deliveries.
+/// Slow down if the consumer keeps failing without receiving a message.
 #[derive(Debug, Default)]
 pub struct ErrorPacer {
     consecutive: u32,
@@ -99,7 +93,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_already_complete_topic_set_returns_immediately() {
-        let bus = MemoryBus::new("done", 2);
+        let bus = MemoryBus::new("done");
         wait_for_topics(&bus, &["a".into()], Duration::from_millis(10))
             .await
             .unwrap();
@@ -107,7 +101,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn missing_topics_fail_after_the_timeout_and_say_what_to_do() {
-        let bus = MemoryBus::new("done", 2);
+        let bus = MemoryBus::new("done");
         bus.set_existing_topics(["a"]);
         let err = wait_for_topics(&bus, &["a".into(), "b".into()], Duration::from_secs(5))
             .await
@@ -136,8 +130,6 @@ mod tests {
     #[test]
     fn a_burst_of_errors_costs_no_pause_and_a_dead_consumer_slows_down() {
         let mut pacer = ErrorPacer::default();
-        // librdkafka queues one event per failed connection attempt: a burst of
-        // them must be drained at full speed, or the messages behind them wait.
         for _ in 0..100 {
             assert_eq!(pacer.record(), Duration::ZERO);
         }

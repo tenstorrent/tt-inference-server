@@ -1,0 +1,70 @@
+version: 1
+rabbitmq:
+  url_env: REQUEST_PORTAL_AMQPS_URL
+  exchange: request-portal
+  max_message_size: 16MiB # Must not exceed the broker limit, including portal framing.
+  tls:
+    ca_file: /run/secrets/rabbitmq/ca.pem
+    cert_file: /run/secrets/rabbitmq/client.pem
+    key_file: /run/secrets/rabbitmq/client-key.pem
+topics:
+  request-portal.video:
+    upstream: media
+    concurrency: 2
+    request_timeout: 5m
+    retry: { max_attempts: 3, initial_backoff: 1s, max_backoff: 10s }
+completions:
+  topic: request-portal.completions
+routes:
+  # Match submissions before interpreting a final path segment as a job ID.
+  - match:
+      method: POST
+      path:
+        - /v1/videos/generations
+        - /v1/videos/generations/i2v
+        - /v1/videos/generations/i2v/upload
+        - /v1/videos/generations/ref2va
+    topic: request-portal.video
+jobs:
+  # Broadcast key for job calls and processor heartbeats.
+  topic: request-portal.jobs
+  upstream: media
+  concurrency: 16
+  heartbeat: 1s
+  timeout: 30s
+  processor_timeout: 5s
+  departure_grace: 2m
+  owner_poll_timeout: 250ms
+  owner_cache_capacity: 16384
+  routes:
+    - name: jobs
+      paths:
+        - '/v1/jobs/{job}'
+        - '/v1/jobs/{job}/content/{index}'
+        - '/v1/jobs/{job}/cancel'
+      probe: '/v1/jobs/{job}'
+      lists: ['/v1/jobs']
+    - name: video-jobs
+      paths:
+        - '/v1/videos/generations/{job}'
+        - '/v1/videos/generations/{job}/download'
+        - '/v1/videos/generations/{job}/cancel'
+      probe: '/v1/videos/generations/{job}'
+      lists: ['/v1/videos/jobs']
+upstreams:
+  media: { url: 'http://127.0.0.1:8000' }
+processor:
+  queue_size_threshold: 0
+  dead_letter_topic: request-portal.dead-letter
+  retry_journal_dir: /var/lib/request-portal/journal
+dlq_replay:
+  # Opt in only after all eligible servers durably deduplicate x-portal-id.
+  enabled: false
+  idempotent_paths: []
+  # Before enrolling any path, provision separate private encrypted storage.
+  # payload_dir: /var/lib/request-portal/replay-payloads
+  initial_backoff: 30s
+  max_backoff: 5m
+  max_replays: 3
+  max_request_age: 30m
+  concurrency: 2

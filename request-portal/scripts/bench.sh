@@ -5,18 +5,18 @@
 
 # End-to-end benchmark on one host:
 #
-#   oha -> sender -> Redpanda -> processor -> mock inference server      ("portal")
+#   oha -> sender -> RabbitMQ -> processor -> mock inference server      ("portal")
 #   oha -> mock inference server                                         ("direct")
 #
 # The difference between the two is what the portal costs.
 #
-#   BROKERS=127.0.0.1:9092 scripts/bench.sh
-#   BROKERS=... DELAY_MS=50 CONNS=512 scripts/bench.sh
-#   BROKERS=... SCENARIOS=portal SENDERS=2 PROCESSORS=2 scripts/bench.sh
-#   BROKERS=... BODY_BYTES=1048576 RESPONSE_BYTES=1048576 CONNS=32 scripts/bench.sh   # image-sized
+#   export REQUEST_PORTAL_AMQPS_URL  # isolated benchmark vhost
+#   DELAY_MS=50 CONNS=512 scripts/bench.sh
+#   SCENARIOS=portal SENDERS=2 PROCESSORS=2 scripts/bench.sh
+#   BODY_BYTES=1048576 RESPONSE_BYTES=1048576 CONNS=32 scripts/bench.sh
 #
 # The processes are pinned to disjoint cores so they do not steal CPU from each
-# other (the broker is NOT started here: point BROKERS at a running Redpanda and
+# other (the broker is NOT started here: use an isolated RabbitMQ vhost and
 # give it cores of its own, ideally with BROKER_PID set so its CPU is reported).
 # What to read from the output:
 #
@@ -32,7 +32,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-: "${BROKERS:?set BROKERS to a running Redpanda/Kafka, e.g. 127.0.0.1:9092}"
+: "${REQUEST_PORTAL_AMQPS_URL:?provide an isolated RabbitMQ vhost}"
 OHA="${OHA:-oha}"
 DURATION="${DURATION:-10s}"
 WARMUP="${WARMUP:-3s}"
@@ -40,13 +40,6 @@ CONNS="${CONNS:-256}"
 DELAY_MS="${DELAY_MS:-0}"
 BODY_BYTES="${BODY_BYTES:-64}"
 RESPONSE_BYTES="${RESPONSE_BYTES:-256}"
-LINGER="${LINGER:-0ms}"
-# Raw librdkafka properties for every client, as a YAML flow map, e.g.
-# KAFKA_EXTRA='{ "fetch.max.bytes": "8388608" }'
-KAFKA_EXTRA="${KAFKA_EXTRA:-{\}}"
-# Redpanda's default segment size is 128 MiB; the topics below are created with this one.
-SEGMENT_BYTES="${SEGMENT_BYTES:-134217728}"
-PARTITIONS="${PARTITIONS:-16}"
 SENDERS="${SENDERS:-1}"
 PROCESSORS="${PROCESSORS:-1}"
 SCENARIOS="${SCENARIOS:-direct portal}"
@@ -113,31 +106,24 @@ start_mock() {
 }
 
 # Topics are named per run so a backlog from an earlier, interrupted run cannot
-# leak into this one; retention (10m) cleans them up.
+# leak into this one. Remove the benchmark vhost after the run.
 write_config() {
   local max_msg=$(( BODY_BYTES > RESPONSE_BYTES ? BODY_BYTES : RESPONSE_BYTES ))
   max_msg=$(( max_msg * 2 + 1048576 ))
   cat >"$WORK/portal.yml" <<EOF
 version: 1
-kafka:
-  brokers: "$BROKERS"
-  producer: { linger: $LINGER }
-  extra: $KAFKA_EXTRA
+rabbitmq:
+  url_env: REQUEST_PORTAL_AMQPS_URL
+  exchange: bench-$RUN_ID
 topics:
   bench-$RUN_ID:
-    partitions: $PARTITIONS
-    retention: 10m
     max_message_bytes: $max_msg
-    config: { "segment.bytes": "$SEGMENT_BYTES" }
     upstream: mock
     concurrency: 4096
     request_timeout: 60s
 completions:
   topic: bench-$RUN_ID.completions
-  partitions: 32
-  retention: 10m
   max_message_bytes: $max_msg
-  config: { "segment.bytes": "$SEGMENT_BYTES" }
 routes:
   - { name: bench, topic: bench-$RUN_ID }
 upstreams:
@@ -244,8 +230,7 @@ for scenario in $SCENARIOS; do
     PIDS+=("$!")
     wait_http "http://127.0.0.1:$((SENDER_ADMIN_PORT + i))/readyz" || { cat "$WORK/sender-$i.err" >&2; exit 1; }
   done
-  # The processors join their consumer group (the broker delays the first
-  # rebalance by a few seconds): wait until a request makes it all the way through.
+  # Wait for an end-to-end response before measuring.
   url="http://127.0.0.1:$SENDER_PORT/v1/images/generations"
   for _ in $(seq 60); do
     code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' "$url" || true)
@@ -272,5 +257,4 @@ done
 
 printf '\nsenders: %s x %s cores   processors: %s x %s cores   mock: %s cores (delay %s ms, response %s B)   load: %s cores\n' \
   "$SENDERS" "$SENDER_CPUS" "$PROCESSORS" "$PROCESSOR_CPUS" "$MOCK_CPUS" "$DELAY_MS" "$RESPONSE_BYTES" "$LOAD_CPUS"
-printf 'connections: %s   duration: %s   request body: %s B   partitions: %s   linger: %s   broker: %s\n' \
-  "$CONNS" "$DURATION" "$BODY_BYTES" "$PARTITIONS" "$LINGER" "$BROKERS"
+printf 'connections: %s   duration: %s   request body: %s B\n' "$CONNS" "$DURATION" "$BODY_BYTES"

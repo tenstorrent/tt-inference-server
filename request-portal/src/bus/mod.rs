@@ -1,20 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
 
-//! The message bus: the one layer that knows about Kafka.
-//!
-//! The sender and the processor talk to these traits only. [`kafka`] is the
-//! real thing (librdkafka, so Redpanda and Apache Kafka alike); [`memory`] is
-//! an in-process stand-in with the same delivery semantics that lets the whole
-//! request path be tested without a broker, with failures injected on demand.
-//!
-//! Everything on the bus is a [`Record`]: a key, Kafka-style headers and a
-//! value. The [`envelope`](crate::envelope) module decides what goes in them.
-
-pub mod admin;
-pub mod kafka;
+//! RabbitMQ transport and an in-process test double.
 pub mod memory;
-pub mod offsets;
+pub mod rabbit;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -22,8 +11,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use tokio::sync::watch;
 
-/// Kafka record headers: ordered, and a key may repeat.
+/// Ordered record headers. A key may repeat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Headers(Vec<(Cow<'static, str>, Bytes)>);
 
@@ -62,8 +52,6 @@ impl Headers {
 #[derive(Debug, Clone)]
 pub struct OutRecord {
     pub topic: Arc<str>,
-    /// `None` lets the partitioner spread records by key.
-    pub partition: Option<i32>,
     pub key: Bytes,
     pub headers: Headers,
     pub payload: Bytes,
@@ -74,8 +62,7 @@ pub struct OutRecord {
 /// A record received.
 #[derive(Debug, Clone)]
 pub struct Delivery {
-    pub partition: i32,
-    pub offset: i64,
+    pub delivery_tag: u64,
     pub timestamp_ms: Option<i64>,
     pub key: Option<Bytes>,
     pub headers: Headers,
@@ -87,6 +74,9 @@ pub enum SendError {
     /// The client-side queue is full: the brokers are not keeping up.
     #[error("the producer queue is full")]
     QueueFull,
+    /// The broker explicitly returned this mandatory publication.
+    #[error("no queue is bound to this routing key")]
+    Unroutable,
     #[error("the message is larger than the broker or client allows")]
     TooLarge,
     #[error("{0}")]
@@ -130,13 +120,18 @@ pub trait Consumer: Send + Sync + 'static {
     /// call.
     async fn recv(&self) -> Result<Delivery, RecvError>;
 
-    /// The record at `offset` is fully handled. Offsets are committed in
-    /// order: the committed position only advances past a record once it and
-    /// everything before it has been acknowledged, so a record handled out of
-    /// order never causes an earlier unfinished one to be skipped.
-    fn ack(&self, partition: i32, offset: i64);
+    /// Check for an already buffered record without parking a server
+    /// reservation on an idle topic. Only valid for cancel-safe recv().
+    /// AMQP overrides this to await a definitive reply to basic.get.
+    async fn poll_task(&self) -> Result<Option<Delivery>, RecvError> {
+        use futures_util::FutureExt;
+        self.recv().now_or_never().transpose()
+    }
 
-    /// Commit what was acknowledged and leave the group.
+    /// Acknowledge a single delivery on its original channel.
+    async fn ack(&self, delivery_tag: u64);
+
+    /// Close this subscription and requeue outstanding deliveries.
     async fn close(&self);
 }
 
@@ -144,24 +139,78 @@ pub trait Consumer: Send + Sync + 'static {
 pub trait Bus: Send + Sync + 'static {
     fn producer(&self) -> Arc<dyn Producer>;
 
-    /// Join consumer group `group` on a task topic: its partitions are shared
-    /// among the group's members, and each record goes to exactly one of them.
-    /// `prefetch` is how many records the consumer should read ahead.
-    async fn tasks(
+    /// Competing consumers share the same task queue.
+    /// `prefetch` limits read-ahead for subscriptions. RabbitMQ generation
+    /// readers use individual pulls and ignore this hint.
+    async fn tasks(&self, topic: &str, prefetch: usize) -> Result<Arc<dyn Consumer>, BusError>;
+
+    /// Bind the sender reply key before publishing requests.
+    async fn completions(
         &self,
-        topic: &str,
-        group: &str,
-        prefetch: usize,
+        reply: &crate::envelope::ReplyAddress,
     ) -> Result<Arc<dyn Consumer>, BusError>;
 
-    /// Read one partition of the completions topic, from its current end and
-    /// outside any group: it must see every completion on that partition and
-    /// share it with nobody.
-    async fn completions(&self, topic: &str, partition: i32)
-    -> Result<Arc<dyn Consumer>, BusError>;
+    /// Bind an exclusive queue to the shared routing key.
+    async fn broadcast(&self, topic: &str) -> Result<Arc<dyn Consumer>, BusError>;
 
-    async fn partition_count(&self, topic: &str) -> Result<usize, BusError>;
-
+    /// Processors receive discovery broadcasts and their own status polls.
+    async fn job_calls(&self, topic: &str, instance: &str) -> Result<Arc<dyn Consumer>, BusError>;
     /// Which of `topics` do not exist.
     async fn missing_topics(&self, topics: &[String]) -> Result<Vec<String>, BusError>;
+}
+
+/// One transport per process. A failed AMQP channel invalidates delivery
+/// tags, so restart under supervision instead of reusing them on reconnect.
+pub async fn connect(
+    config: &crate::config::Config,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<(Arc<dyn Bus>, Arc<Fatal>, tokio::task::JoinHandle<()>)> {
+    let bus = rabbit::RabbitBus::connect(config).await?;
+    let fatal = bus.fatal.clone();
+    let probe = bus.clone().monitor(stop);
+    Ok((bus, fatal, probe))
+}
+
+/// First terminal channel or connection failure, shared by all tasks.
+pub struct Fatal {
+    reason: watch::Sender<Option<String>>,
+}
+
+impl Default for Fatal {
+    fn default() -> Self {
+        Self {
+            reason: watch::Sender::new(None),
+        }
+    }
+}
+
+impl Fatal {
+    /// Record `reason` unless an earlier one is already recorded.
+    pub fn trip(&self, reason: impl Into<String>) {
+        self.reason.send_if_modified(|current| {
+            let first = current.is_none();
+            if first {
+                *current = Some(reason.into());
+            }
+            first
+        });
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        self.reason.borrow().clone()
+    }
+
+    /// Resolves with the reason once a client has failed fatally.
+    pub async fn tripped(&self) -> String {
+        let mut rx = self.reason.subscribe();
+        let reason = match rx.wait_for(Option::is_some).await {
+            Ok(current) => current.clone(),
+            Err(_) => None,
+        };
+        match reason {
+            Some(reason) => reason,
+            // The sender lives in `self`, so the wait cannot end any other way.
+            None => std::future::pending().await,
+        }
+    }
 }

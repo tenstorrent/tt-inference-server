@@ -291,6 +291,7 @@ All fields under `defaults` apply to every model/engine/device/impl unless overr
 | `AFM-4.5B` | n300, t3k |
 | `DeepSeek-R1-0528` | galaxy |
 | `DeepSeek-R1-Distill-Llama-70B` | galaxy, p150x4, p150x8, p300x2, t3k |
+| `Inkling-2-Mini` | p300x2 |
 | `K2-Horizon-7B` | p300x2 |
 | `K2-Horizon-MoVA-36B-A4B` | p300x2 |
 | `Kolibri-1-BF16` | p300x2 |
@@ -307,6 +308,7 @@ All fields under `defaults` apply to every model/engine/device/impl unless overr
 | `Muse-Glimmer-30B` | p300x2 |
 | `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` | p300x2 |
 | `Nanbeige4.3-33B` | p300x2 |
+| `NemoChonk-Nano-95B-A7B-Preview` | p300x2 |
 | `Ornith-1.5-35B-A3B` | p300x2 |
 | `Ornith-1.5-9B` | p300x2 |
 | `QwQ-32B` | galaxy, t3k |
@@ -324,7 +326,7 @@ All fields under `defaults` apply to every model/engine/device/impl unless overr
 | `Qwen3.8-27B` | p300x2 |
 | `diffusiongemma-26B-A4B-it` | p300x2 |
 | `gemma-3-27b-it` | galaxy |
-| `gemma-4-12B-it` | blackhole_galaxy, p300x2 |
+| `gemma-4-12B-it` | blackhole_galaxy, p150, p300, p300x2 |
 | `gemma-4-26B-A4B-it` | p300x2 |
 | `gemma-4-31B-it` | blackhole_galaxy, p300x2 |
 | `gpt-oss-120b` | blackhole_galaxy, galaxy, p300x2, t3k |

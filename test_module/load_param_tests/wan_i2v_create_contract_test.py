@@ -29,6 +29,7 @@ import aiohttp
 
 from .._test_common import BaseTest, HardwareRequirement, TestConfig
 from .._test_common.large_images import over_limit_image
+from .._test_common.video_generation_routing import wan_i2v_served_shapes
 from .._test_common.wan_i2v_generation_api import (
     CANCEL_PATH,
     SEED_MAX,
@@ -36,6 +37,7 @@ from .._test_common.wan_i2v_generation_api import (
     UNSERVED_SUBMIT_PATH,
     data_uri,
     resolve_api_key,
+    shape_fields,
     validation_error_problems,
 )
 
@@ -73,19 +75,15 @@ class RequestCase:
     min_errors: int = 1
 
 
-def valid_payload() -> dict[str, Any]:
-    return {
-        "prompt": PROMPT,
-        "first_frame": TINY_PNG_DATA_URI,
-        "aspect_ratio": "16:9",
-        "size": "480p",
-    }
+def valid_payload(shape: tuple[int, int] = (832, 480)) -> dict[str, Any]:
+    return {"prompt": PROMPT, "first_frame": TINY_PNG_DATA_URI, **shape_fields(shape)}
 
 
 def cases(
     unfetchable_image_url: str = DEFAULT_UNFETCHABLE_IMAGE_URL,
+    shape: tuple[int, int] = (832, 480),
 ) -> list[RequestCase]:
-    valid = valid_payload()
+    valid = valid_payload(shape)
 
     def without(key: str) -> dict[str, Any]:
         return {k: v for k, v in valid.items() if k != key}
@@ -251,12 +249,13 @@ async def run_create_contract(
     api_key: str,
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
     unfetchable_image_url: str = DEFAULT_UNFETCHABLE_IMAGE_URL,
+    shape: tuple[int, int] = (832, 480),
 ) -> dict[str, Any]:
     timeout = aiohttp.ClientTimeout(total=request_timeout)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         results = [
             await run_case(session, base_url=base_url, api_key=api_key, case=case)
-            for case in cases(unfetchable_image_url)
+            for case in cases(unfetchable_image_url, shape)
         ]
     for result in results:
         if not result["passed"]:
@@ -287,6 +286,9 @@ class WanI2VCreateContractTest(BaseTest):
             unfetchable_image_url=self.targets.get(
                 "unfetchable_image_url", DEFAULT_UNFETCHABLE_IMAGE_URL
             ),
+            # A shape the deployment refuses answers 422 before the URL and
+            # size checks run, so every case asks for one it serves.
+            shape=wan_i2v_served_shapes(self.ctx.device if self.ctx else None)[0],
         )
 
 

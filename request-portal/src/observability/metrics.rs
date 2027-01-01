@@ -160,6 +160,10 @@ pub enum Rejection {
     UpstreamTimeout,
     ResponseTooLarge,
     Internal,
+    /// A job call: not every processor could say whether its server has the job.
+    OwnerUnknown,
+    /// A job call, and no processor is there to answer it.
+    NoProcessors,
 }
 
 impl Rejection {
@@ -179,6 +183,8 @@ impl Rejection {
             Self::UpstreamTimeout => "upstream_timeout",
             Self::ResponseTooLarge => "response_too_large",
             Self::Internal => "internal",
+            Self::OwnerUnknown => "owner_unknown",
+            Self::NoProcessors => "no_processors",
         }
     }
 
@@ -201,7 +207,7 @@ pub enum CompletionResult {
     Matched,
     /// Nobody is waiting: the caller gave up, or it is a duplicate.
     Unknown,
-    /// Addressed to another sender instance sharing the partition.
+    /// Addressed to another sender instance.
     Foreign,
     /// Not a valid completion.
     Invalid,
@@ -215,11 +221,44 @@ pub struct SenderMetrics {
     pub completion_lag: Histogram,
     rejections: IntCounterVec,
     completions: IntCounterVec,
-    pub reply_partition: IntGauge,
+    pub processors: IntGauge,
+    job_calls: IntCounterVec,
+}
+
+/// How a job call ended, on the sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobResult {
+    /// The server that holds the job answered.
+    Owner,
+    /// Every server said it does not have the job.
+    NotFound,
+    /// A server refused the caller (401/403).
+    Denied,
+    /// Answered `503`: not every server could say. The one to alert on.
+    Unknown,
+    /// A list with every server's jobs.
+    List,
+    /// A list that lacks the jobs of servers that could not be asked.
+    PartialList,
+}
+
+impl JobResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::NotFound => "not_found",
+            Self::Denied => "denied",
+            Self::Unknown => "unknown",
+            Self::List => "list",
+            Self::PartialList => "partial_list",
+        }
+    }
 }
 
 /// The sender's metric families, registered once per registry.
 struct SenderFamilies {
+    cache_events: IntCounterVec,
+    cache_size: IntGauge,
     requests: IntCounterVec,
     duration: HistogramVec,
     overhead: HistogramVec,
@@ -231,7 +270,8 @@ struct SenderFamilies {
     completion_lag: Histogram,
     rejections: IntCounterVec,
     completions: IntCounterVec,
-    reply_partition: IntGauge,
+    processors: IntGauge,
+    job_calls: IntCounterVec,
 }
 
 impl SenderFamilies {
@@ -299,11 +339,54 @@ impl SenderFamilies {
                 "Records read from the completions topic, by what became of them.",
                 &["result"],
             ),
-            reply_partition: gauge(
+            cache_events: counter_vec(
                 r,
-                "portal_sender_reply_partition",
-                "The partition of the completions topic this sender reads.",
+                "portal_sender_owner_cache_events_total",
+                "Status poll owner cache events by kind.",
+                &["event"],
             ),
+            cache_size: gauge(
+                r,
+                "portal_sender_owner_cache_entries",
+                "Number of stored job owner hints.",
+            ),
+            processors: gauge(
+                r,
+                "portal_sender_processors",
+                "Processors that answer job calls and were heard from within jobs.processor_timeout.",
+            ),
+            job_calls: counter_vec(
+                r,
+                "portal_sender_job_calls_total",
+                "Calls about a job, by job route and how they ended.",
+                &["route", "result"],
+            ),
+        }
+    }
+}
+
+pub(crate) struct OwnerMetrics {
+    pub hit: IntCounter,
+    pub miss: IntCounter,
+    pub fallback: IntCounter,
+    pub eviction: IntCounter,
+    pub coalesced: IntCounter,
+    pub size: IntGauge,
+}
+
+impl OwnerMetrics {
+    pub fn new(m: &Metrics) -> Self {
+        let f = m
+            .sender
+            .get_or_init(|| SenderFamilies::register(&m.registry));
+        let event = |name| f.cache_events.with_label_values(&[name]);
+        Self {
+            hit: event("hit"),
+            miss: event("miss"),
+            fallback: event("fallback"),
+            eviction: event("eviction"),
+            coalesced: event("coalesced"),
+            size: f.cache_size.clone(),
         }
     }
 }
@@ -331,8 +414,15 @@ impl SenderMetrics {
             completion_lag: f.completion_lag.clone(),
             rejections: f.rejections.clone(),
             completions: f.completions.clone(),
-            reply_partition: f.reply_partition.clone(),
+            processors: f.processors.clone(),
+            job_calls: f.job_calls.clone(),
         }
+    }
+
+    pub fn job_call(&self, route: &str, result: JobResult) {
+        self.job_calls
+            .with_label_values(&[route, result.as_str()])
+            .inc();
     }
 
     pub fn rejected(&self, why: Rejection) {
@@ -515,6 +605,49 @@ impl ProcessorMetrics {
             })
             .collect();
         Self { topics }
+    }
+}
+
+pub struct ReplayMetrics {
+    pub attempts: IntCounter,
+    pub success: IntCounter,
+    pub failures: IntCounter,
+    pub skipped: IntCounter,
+    pub exhausted: IntCounter,
+    pub duplicates: IntCounter,
+    pub source_missing: IntCounter,
+    pub duration: Histogram,
+    pub inflight: IntGauge,
+}
+
+impl ReplayMetrics {
+    pub fn new(metrics: &Metrics) -> Self {
+        let r = &metrics.registry;
+        let counter = |name: &str, help: &str| {
+            let c = IntCounter::new(format!("portal_dlq_replay_{name}_total"), help)
+                .expect("valid replay metric");
+            r.register(Box::new(c.clone()))
+                .expect("unique replay metric");
+            c
+        };
+        Self {
+            attempts: counter("attempts", "Broker replay publication attempts."),
+            success: counter(
+                "success",
+                "Broker-acknowledged republications, independent of upstream execution.",
+            ),
+            failures: counter("failures", "Replay infrastructure or validation errors."),
+            skipped: counter("skipped", "Ineligible or unverified requests."),
+            exhausted: counter("exhausted", "Requests at the replay limit."),
+            duplicates: counter("duplicates", "Already published successors."),
+            source_missing: counter("source_missing", "Original requests no longer available."),
+            duration: histogram(
+                r,
+                "portal_dlq_replay_duration_seconds",
+                "Time spent checking and republishing, excluding backoff.",
+            ),
+            inflight: gauge(r, "portal_dlq_replay_inflight", "Active replay operations."),
+        }
     }
 }
 

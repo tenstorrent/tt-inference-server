@@ -401,16 +401,24 @@ host); the build and run steps were replayed in the `rust:1.96.1-bookworm` and
 
 **Queueing generation requests.** To absorb bursts and slow servers, point the engine at the
 [request portal](../request-portal) instead of the media server for the calls that *start* work:
-the portal's sender looks like an inference server and parks each call on Redpanda until a
+the portal's sender looks like an inference server and parks each call on RabbitMQ until a
 processor has run it. The engine only needs an upstream and a routing policy; prompt enhancement
 and every other stage still run first. See
 [config/examples/request-portal](config/examples/request-portal) (`policy-engine check -c
 config/examples/request-portal/policy-engine.yml`). Set the upstream's `response_timeout` to at
 least the longest portal route timeout, and list the job-submitting paths explicitly rather than
-with a `**` glob so that polling, downloading and cancelling a video job still reach the media
-server directly. The generation API has one submit path per model
-(`POST /v1/generations/{org}/{model}`, in any case), so the example matches it with a
-`path_regex` that accepts any model; its jobs are polled at `/v1/jobs/{id}`, which stays direct.
+with a `**` glob so that polling, downloading and cancelling a video job are not queued. The
+generation API has one submit path per model (`POST /v1/generations/{org}/{model}`, in any case),
+so the example matches it with a `path_regex` that accepts any model.
+
+A job lives in the memory of the media server that accepted it, so with more than one media
+server a call about a job has to be answered by that one. The example sends those calls
+(`/v1/jobs/...`, `/v1/videos/generations/{id}...`, and the two job lists) to the portal as well:
+its sender asks the processor next to each media server, and the one whose server holds the job
+answers (see [Jobs](../request-portal/README.md#jobs)). The policy that does so has a higher
+`priority` number than the submit policies, so it is considered after them:
+`POST /v1/videos/generations/i2v` submits work and has the shape of a job path. With a single
+media server those calls can go to it directly.
 
 ## Performance
 

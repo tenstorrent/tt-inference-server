@@ -106,6 +106,21 @@ impl MockInference {
     where
         F: Fn(&Seen) -> Answer + Send + Sync + 'static,
     {
+        Self::serve(script, false).await
+    }
+
+    /// Let a test control and count capacity probes as well as submissions.
+    pub async fn with_probes<F>(script: F) -> Self
+    where
+        F: Fn(&Seen) -> Answer + Send + Sync + 'static,
+    {
+        Self::serve(script, true).await
+    }
+
+    async fn serve<F>(script: F, scripted_probes: bool) -> Self
+    where
+        F: Fn(&Seen) -> Answer + Send + Sync + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let script: Arc<Script> = Arc::new(script);
@@ -142,6 +157,12 @@ impl MockInference {
                                 seen.clone(),
                             );
                             async move {
+                                if !scripted_probes && req.uri().path().ends_with("/tt-liveness") {
+                                    let ready = Bytes::from_static(
+                                        br#"{"model_ready":true,"queue_size":0}"#,
+                                    );
+                                    return Ok(http::Response::new(Full::new(ready)));
+                                }
                                 let (parts, body) = req.into_parts();
                                 let body = body
                                     .collect()
@@ -425,7 +446,7 @@ impl HarnessBuilder {
             None => MockInference::echo().await,
         };
         let yaml = format!(
-            "version: 1\nkafka: {{ brokers: 'memory:0' }}\ncompletions: {}\ntopics: {}\nroutes: {}\nupstreams: {}\nsender: {}\nprocessor: {}\n",
+            "version: 1\nrabbitmq: {{ exchange: portal, url_env: AMQP_TEST }}\ncompletions: {}\ntopics: {}\nroutes: {}\nupstreams: {}\nsender: {}\nprocessor: {}\n",
             self.completions,
             self.topics,
             self.routes,
@@ -472,26 +493,26 @@ impl Harness {
             upstreams: "{ mock: { url: '{mock}' } }".into(),
             sender: "{ request_timeout: 10s, admin_listen: null }".into(),
             processor: "{ admin_listen: null, graceful_shutdown: 5s }".into(),
-            completions: "{ partitions: 4 }".into(),
+            completions: "{}".into(),
             processors: 1,
             mock: None,
         }
     }
 
     async fn boot(config: Config, mock: MockInference, processors: usize) -> Self {
-        let bus = MemoryBus::new(
-            &config.completions.topic,
-            config.completions.partitions as usize,
-        );
+        let bus = MemoryBus::new(&config.completions.topic);
         let metrics = Metrics::new("test");
         let Started {
             sender,
             completions,
+            presence,
         } = sender::start(&config, &bus, &metrics, "test-sender")
             .await
             .unwrap();
 
         let (stop_pump, pump_rx) = watch::channel(false);
+        let presence = presence
+            .map(|p| tokio::spawn(sender::pump_presence(sender.clone(), p, pump_rx.clone())));
         let pump = tokio::spawn(sender::pump(sender.clone(), completions, pump_rx));
 
         let listener = server::bind("127.0.0.1:0".parse().unwrap(), false).unwrap();
@@ -523,7 +544,7 @@ impl Harness {
             pump: Some(pump),
             processors: Vec::new(),
             started_processors: 0,
-            extra_tasks: Vec::new(),
+            extra_tasks: presence.into_iter().collect(),
             extra_stops: Vec::new(),
         };
         for _ in 0..processors {
@@ -538,10 +559,18 @@ impl Harness {
         let Started {
             sender,
             completions,
+            presence,
         } = sender::start(&self.config, &self.bus, &metrics, instance)
             .await
             .unwrap();
         let (stop, rx) = watch::channel(false);
+        if let Some(p) = presence {
+            self.extra_tasks.push(tokio::spawn(sender::pump_presence(
+                sender.clone(),
+                p,
+                rx.clone(),
+            )));
+        }
         self.extra_tasks.push(tokio::spawn(sender::pump(
             sender.clone(),
             completions,

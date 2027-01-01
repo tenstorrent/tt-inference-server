@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use http::{HeaderName, HeaderValue, Uri};
 use serde::Deserialize;
 
-use super::model::{Config, SUPPORTED_VERSION, SecurityProtocol};
+use super::model::{Config, SUPPORTED_VERSION};
 use crate::routing::RouteTable;
 
 /// Room a request's envelope headers need on top of its body, when deriving
@@ -157,7 +157,7 @@ pub fn expand_env(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<St
     Ok(out)
 }
 
-/// A Kafka topic name: 1-249 of `[A-Za-z0-9._-]`, and not `.` or `..`.
+/// A portal topic name: 1-249 of `[A-Za-z0-9._-]`, and not `.` or `..`.
 pub fn valid_topic_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 249
@@ -168,7 +168,7 @@ pub fn valid_topic_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Instance ids and group names end up in Kafka headers, group ids and log
+/// Instance IDs appear in routing keys, message headers and log
 /// lines, so keep them boring.
 fn valid_identifier(s: &str) -> bool {
     !s.is_empty()
@@ -187,8 +187,36 @@ pub fn validate(c: &Config, mode: Mode) -> Result<(), ConfigError> {
         ));
     }
 
-    validate_kafka(c, &mut p);
+    let r = &c.rabbitmq;
+    if c.processor.dead_letter_topic.is_some() && c.processor.retry_journal_dir.is_none() {
+        p.push("RabbitMQ DLQ requires processor.retry_journal_dir".into());
+    }
+    if r.max_message_size.0 == 0 || r.max_message_size.0 > 536_870_912 {
+        p.push("rabbitmq.max_message_size must be between 1 byte and 512 MiB".into());
+    }
+    if !valid_topic_name(&r.exchange) || r.exchange.starts_with("amq.") {
+        p.push("rabbitmq.exchange must be a non-reserved name".into());
+    }
+    if r.url_env.is_empty()
+        || !r
+            .url_env
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        p.push("rabbitmq.url_env must name an environment variable".into());
+    }
+    if !r.tls.verify_hostname || r.tls.cert_file.is_some() != r.tls.key_file.is_some() {
+        p.push("rabbitmq requires hostname verification and paired TLS certificate and key".into());
+    }
+    if c.topics
+        .keys()
+        .chain(c.processor.dead_letter_topic.iter())
+        .any(|q| q.starts_with("amq."))
+    {
+        p.push("RabbitMQ queue names cannot start with amq.".into());
+    }
     validate_topics(c, &mut p);
+    validate_jobs(c, mode, &mut p);
 
     if tracing_subscriber::EnvFilter::try_new(&c.logging.level).is_err() {
         p.push(format!(
@@ -211,73 +239,6 @@ pub fn validate(c: &Config, mode: Mode) -> Result<(), ConfigError> {
     }
 }
 
-fn validate_kafka(c: &Config, p: &mut Vec<String>) {
-    let k = &c.kafka;
-    if k.brokers.split(',').all(|b| b.trim().is_empty()) {
-        p.push("kafka.brokers: at least one `host:port` is required".into());
-    }
-    if k.client_id.trim().is_empty() {
-        p.push("kafka.client_id must not be empty".into());
-    }
-
-    let s = &k.security;
-    match (s.protocol.uses_sasl(), &s.sasl) {
-        (true, None) => p.push(format!(
-            "kafka.security: protocol {} needs a `sasl:` block",
-            s.protocol.as_librdkafka()
-        )),
-        (false, Some(_)) => p.push(format!(
-            "kafka.security: `sasl:` is set but protocol is {}, so it would be ignored \
-             (use sasl_plaintext or sasl_ssl)",
-            s.protocol.as_librdkafka()
-        )),
-        _ => {}
-    }
-    if let Some(sasl) = &s.sasl {
-        for (field, value) in [
-            ("username_env", &sasl.username_env),
-            ("password_env", &sasl.password_env),
-        ] {
-            if value.is_empty() || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                p.push(format!(
-                    "kafka.security.sasl.{field}: must be the NAME of an environment variable, got {value:?}"
-                ));
-            }
-        }
-    }
-    let uses_tls = matches!(
-        s.protocol,
-        SecurityProtocol::Ssl | SecurityProtocol::SaslSsl
-    );
-    if !uses_tls
-        && (s.tls.ca_file.is_some() || s.tls.cert_file.is_some() || s.tls.key_file.is_some())
-    {
-        p.push(format!(
-            "kafka.security.tls: files are set but protocol is {}, so TLS is off (use ssl or sasl_ssl)",
-            s.protocol.as_librdkafka()
-        ));
-    }
-    if s.tls.cert_file.is_some() != s.tls.key_file.is_some() {
-        p.push("kafka.security.tls: cert_file and key_file must be set together".into());
-    }
-
-    let prod = &k.producer;
-    if prod.idempotence && prod.acks != super::model::Acks::All {
-        p.push("kafka.producer: idempotence needs acks: all".into());
-    }
-    if prod.queue_max_messages == 0 {
-        p.push("kafka.producer.queue_max_messages must be at least 1".into());
-    }
-    if prod.delivery_timeout.0.is_zero() {
-        p.push("kafka.producer.delivery_timeout must be greater than zero".into());
-    }
-    if k.consumer.session_timeout.0.as_secs() < 6 {
-        p.push(
-            "kafka.consumer.session_timeout must be at least 6s (the broker's own minimum)".into(),
-        );
-    }
-}
-
 fn validate_topics(c: &Config, p: &mut Vec<String>) {
     if c.topics.is_empty() {
         p.push("topics: at least one topic must be defined".into());
@@ -286,7 +247,7 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
         let label = format!("topics.{name}");
         if !valid_topic_name(name) {
             p.push(format!(
-                "{label}: not a valid Kafka topic name (1-249 of A-Z a-z 0-9 . _ -)"
+                "{label}: not a valid portal topic name (1-249 of A-Z a-z 0-9 . _ -)"
             ));
         }
         if *name == c.completions.topic {
@@ -294,35 +255,76 @@ fn validate_topics(c: &Config, p: &mut Vec<String>) {
                 "{label}: the completions topic cannot also be a task topic"
             ));
         }
-        if t.partitions == 0 {
-            p.push(format!("{label}.partitions must be at least 1"));
-        }
-        if t.replication_factor == 0 {
-            p.push(format!("{label}.replication_factor must be at least 1"));
-        }
-        if t.retention.0.is_zero() {
-            p.push(format!("{label}.retention must be greater than zero"));
-        }
         if t.max_message_bytes.0 < 1024 {
             p.push(format!("{label}.max_message_bytes must be at least 1KiB"));
+        }
+    }
+
+    let r = &c.dlq_replay;
+    if !r.idempotent_paths.is_empty()
+        && !r.payload_dir.as_ref().is_some_and(|dir| {
+            dir.is_absolute() && Some(dir) != c.processor.retry_journal_dir.as_ref()
+        })
+    {
+        p.push("RabbitMQ replay requires a separate absolute dlq_replay.payload_dir".into());
+    }
+    if !(1..=100).contains(&r.max_replays) || !(1..=256).contains(&r.concurrency) {
+        p.push("dlq_replay requires max_replays in 1..=100 and concurrency in 1..=256".into());
+    }
+    if r.initial_backoff.0.as_millis() == 0
+        || r.initial_backoff > r.max_backoff
+        || r.max_request_age.0.as_millis() == 0
+        || r.max_backoff.0.as_millis() > i64::MAX as u128
+        || r.max_request_age.0.as_millis() > i64::MAX as u128
+    {
+        p.push(
+            "dlq_replay requires positive millisecond durations and initial_backoff <= max_backoff"
+                .into(),
+        );
+    }
+    if let Some(addr) = &r.admin_listen
+        && addr.parse::<SocketAddr>().is_err()
+    {
+        p.push("dlq_replay.admin_listen must be a socket address or null".into());
+    }
+    if r.enabled && r.idempotent_paths.is_empty() {
+        p.push("dlq_replay.enabled requires idempotent_paths".into());
+    }
+    if !r.idempotent_paths.is_empty()
+        && (c.processor.retry_journal_dir.is_none()
+            || r.idempotent_paths
+                .iter()
+                .any(|s| !s.starts_with('/') || s.contains(['*', '?', '#']) || s.trim() != s))
+    {
+        p.push(
+            "dlq_replay.idempotent_paths requires exact paths and processor.retry_journal_dir"
+                .into(),
+        );
+    }
+    if let Some(dir) = &c.processor.retry_journal_dir
+        && (!dir.is_absolute() || c.processor.dead_letter_topic.is_none())
+    {
+        p.push(
+            "processor.retry_journal_dir requires an absolute path and processor.dead_letter_topic"
+                .into(),
+        );
+    }
+    if let Some(dlq) = &c.processor.dead_letter_topic {
+        if !valid_topic_name(dlq) {
+            p.push("processor.dead_letter_topic: invalid portal topic name".into());
+        } else if c.topics.contains_key(dlq) || *dlq == c.completions.topic {
+            p.push(
+                "processor.dead_letter_topic must be distinct from tasks and completions".into(),
+            );
         }
     }
 
     let comp = &c.completions;
     if !valid_topic_name(&comp.topic) {
         p.push(format!(
-            "completions.topic: {:?} is not a valid Kafka topic name",
+            "completions.topic: {:?} is not a valid portal topic name",
             comp.topic
         ));
-    }
-    if comp.partitions == 0 {
-        p.push("completions.partitions must be at least 1".into());
-    }
-    if comp.replication_factor == 0 {
-        p.push("completions.replication_factor must be at least 1".into());
-    }
-    if comp.retention.0.is_zero() {
-        p.push("completions.retention must be greater than zero".into());
     }
     if comp.max_message_bytes.0 < 1024 {
         p.push("completions.max_message_bytes must be at least 1KiB".into());
@@ -355,14 +357,6 @@ fn validate_sender(c: &Config, p: &mut Vec<String>) {
             "sender.instance_id: {id:?} must be 1-128 of A-Z a-z 0-9 - _ . :"
         ));
     }
-    if let Some(partition) = s.reply_partition
-        && partition >= c.completions.partitions
-    {
-        p.push(format!(
-            "sender.reply_partition: {partition} is outside completions.partitions ({})",
-            c.completions.partitions
-        ));
-    }
     if s.request_timeout.0.is_zero() {
         p.push("sender.request_timeout must be greater than zero".into());
     }
@@ -384,14 +378,73 @@ fn validate_sender(c: &Config, p: &mut Vec<String>) {
     }
 }
 
-fn validate_processor(c: &Config, p: &mut Vec<String>) {
-    let pc = &c.processor;
-    if !valid_identifier(&pc.consumer_group) {
+fn validate_jobs(c: &Config, mode: Mode, p: &mut Vec<String>) {
+    let Some(j) = &c.jobs else { return };
+    if !valid_topic_name(&j.topic) {
         p.push(format!(
-            "processor.consumer_group: {:?} must be 1-128 of A-Z a-z 0-9 - _ . :",
-            pc.consumer_group
+            "jobs.topic: {:?} is not a valid portal topic name",
+            j.topic
         ));
     }
+    if c.processor.dead_letter_topic.as_ref() == Some(&j.topic) {
+        p.push("jobs.topic must be distinct from the dead-letter queue".into());
+    }
+    if j.topic == c.completions.topic || c.topics.contains_key(&j.topic) {
+        p.push(format!(
+            "jobs.topic: {:?} is already a task topic or the completions topic",
+            j.topic
+        ));
+    }
+    if j.max_message_bytes.0 < j.max_body_bytes.0.saturating_add(ENVELOPE_HEADROOM) {
+        p.push(format!(
+            "jobs.max_message_bytes must be at least jobs.max_body_bytes plus {ENVELOPE_HEADROOM} bytes for the envelope"
+        ));
+    }
+    if j.timeout.0.is_zero() {
+        p.push("jobs.timeout must be greater than zero".into());
+    }
+    if j.expected_processors.iter().any(|id| id.trim().is_empty()) {
+        p.push("jobs.expected_processors must contain nonempty processor IDs".into());
+    }
+    if j.owner_poll_timeout.0.is_zero() {
+        p.push("jobs.owner_poll_timeout must be greater than zero".into());
+    }
+    if j.max_list_bytes.0 < 2 {
+        p.push("jobs.max_list_bytes must fit an empty array".into());
+    }
+    if j.heartbeat.0.is_zero() {
+        p.push("jobs.heartbeat must be greater than zero".into());
+    }
+    if j.processor_timeout.0 < j.heartbeat.0 * 2 {
+        p.push(
+            "jobs.processor_timeout must be at least twice jobs.heartbeat, or a processor is taken for gone between two heartbeats".into(),
+        );
+    }
+    if j.concurrency == 0 {
+        p.push("jobs.concurrency must be at least 1".into());
+    }
+    if j.routes.is_empty() {
+        p.push("jobs.routes: at least one job route must be defined".into());
+    }
+    if let Err(problems) = crate::jobs::JobRouteTable::build(&j.routes) {
+        p.extend(problems);
+    }
+    if mode.processor() {
+        match j.upstream.as_deref() {
+            None => p.push(
+                "jobs.upstream: the processor needs the inference server it answers job calls for"
+                    .into(),
+            ),
+            Some(u) if !c.upstreams.contains_key(u) => p.push(format!(
+                "jobs.upstream: {u:?} is not listed under `upstreams`"
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
+fn validate_processor(c: &Config, p: &mut Vec<String>) {
+    let pc = &c.processor;
     if let Some(id) = &pc.instance_id
         && !valid_identifier(id)
     {
@@ -415,23 +468,38 @@ fn validate_processor(c: &Config, p: &mut Vec<String>) {
     }
     for (name, u) in &c.upstreams {
         let label = format!("upstreams.{name}");
-        match u.url.parse::<Uri>() {
-            Ok(uri) => {
-                if !matches!(uri.scheme_str(), Some("http" | "https")) || uri.authority().is_none()
-                {
-                    p.push(format!(
-                        "{label}.url: {:?} must be http(s)://host[:port][/base]",
-                        u.url
-                    ));
-                } else if uri.query().is_some() {
-                    p.push(format!("{label}.url: must not carry a query string"));
-                } else if uri.scheme_str() == Some("https") && !cfg!(feature = "tls") {
-                    p.push(format!(
-                        "{label}.url: https upstreams need a build with the `tls` feature"
-                    ));
-                }
+        let mut seen = std::collections::HashSet::new();
+        for (i, url) in std::iter::once(&u.url)
+            .chain(&u.additional_urls)
+            .enumerate()
+        {
+            let field = if i == 0 {
+                format!("{label}.url")
+            } else {
+                format!("{label}.additional_urls[{}]", i - 1)
+            };
+            if !seen.insert(url.trim_end_matches('/')) {
+                p.push(format!("{field}: duplicate upstream URL"));
             }
-            Err(e) => p.push(format!("{label}.url: {e}")),
+            match url.parse::<Uri>() {
+                Ok(uri) => {
+                    if !matches!(uri.scheme_str(), Some("http" | "https"))
+                        || uri.authority().is_none()
+                    {
+                        p.push(format!(
+                            "{field}: {:?} must be http(s)://host[:port][/base]",
+                            url
+                        ));
+                    } else if uri.query().is_some() {
+                        p.push(format!("{field}: must not carry a query string"));
+                    } else if uri.scheme_str() == Some("https") && !cfg!(feature = "tls") {
+                        p.push(format!(
+                            "{field}: https upstreams need a build with the `tls` feature"
+                        ));
+                    }
+                }
+                Err(e) => p.push(format!("{field}: {e}")),
+            }
         }
         if u.connect_timeout.0.is_zero() {
             p.push(format!("{label}.connect_timeout must be greater than zero"));
@@ -488,7 +556,7 @@ mod tests {
 
     const MINIMAL: &str = "
 version: 1
-kafka: { brokers: 'localhost:9092' }
+rabbitmq: { url_env: URL, exchange: portal }
 topics:
   image: { upstream: media }
 routes:
@@ -516,7 +584,7 @@ upstreams:
         assert_eq!(c.topics["image"].concurrency, 8);
         assert_eq!(c.completions.topic, "request-portal.completions");
         assert_eq!(c.sender.listen, "0.0.0.0:8090");
-        assert!(c.kafka.producer.idempotence);
+        assert!(!c.dlq_replay.enabled);
     }
 
     #[test]
@@ -524,8 +592,8 @@ upstreams:
         for yaml in [
             MINIMAL.replace("version: 1", "version: 1\nsurprise: true"),
             MINIMAL.replace(
-                "{ brokers: 'localhost:9092' }",
-                "{ brokers: 'x:1', nope: 1 }",
+                "{ url_env: URL, exchange: portal }",
+                "{ url_env: URL, exchange: test, nope: 1 }",
             ),
             MINIMAL.replace(
                 "image: { upstream: media }",
@@ -549,13 +617,13 @@ upstreams:
 
     #[test]
     fn environment_is_expanded_and_unset_variables_are_errors() {
-        let yaml = MINIMAL.replace("localhost:9092", "${KAFKA:-fallback:9092}");
-        assert_eq!(parse(&yaml).unwrap().kafka.brokers, "fallback:9092");
-        let env = |n: &str| (n == "KAFKA").then(|| "rp-0:9092".to_string());
+        let yaml = MINIMAL.replace("portal", "${EXCHANGE:-fallback}");
+        assert_eq!(parse(&yaml).unwrap().rabbitmq.exchange, "fallback");
+        let env = |n: &str| (n == "EXCHANGE").then(|| "other".to_string());
         let c = parse_with_env(&yaml, Path::new("t"), Mode::Both, &env).unwrap();
-        assert_eq!(c.kafka.brokers, "rp-0:9092");
+        assert_eq!(c.rabbitmq.exchange, "other");
 
-        let yaml = MINIMAL.replace("localhost:9092", "${NOPE}");
+        let yaml = MINIMAL.replace("portal", "${NOPE}");
         assert!(
             parse(&yaml)
                 .unwrap_err()
@@ -581,11 +649,11 @@ upstreams:
 
     #[test]
     fn sender_only_config_needs_no_upstreams_and_processor_only_needs_no_routes() {
-        let sender_only = "version: 1\nkafka: { brokers: 'h:1' }\ntopics: { image: {} }\nroutes: [{ topic: image }]";
+        let sender_only = "version: 1\nrabbitmq: { url_env: URL, exchange: portal }\ntopics: { image: {} }\nroutes: [{ topic: image }]";
         assert!(parse_with_env(sender_only, Path::new("t"), Mode::Sender, &|_| None).is_ok());
         assert!(parse(sender_only).is_err(), "both modes need an upstream");
 
-        let processor_only = "version: 1\nkafka: { brokers: 'h:1' }\ntopics: { image: { upstream: m } }\nupstreams: { m: { url: 'http://h:1' } }";
+        let processor_only = "version: 1\nrabbitmq: { url_env: URL, exchange: portal }\ntopics: { image: { upstream: m } }\nupstreams: { m: { url: 'http://h:1' } }";
         assert!(parse_with_env(processor_only, Path::new("t"), Mode::Processor, &|_| None).is_ok());
         assert!(parse(processor_only).is_err(), "both modes need a route");
     }
@@ -619,24 +687,18 @@ upstreams:
     }
 
     #[test]
-    fn security_settings_are_cross_checked() {
-        let yaml = MINIMAL.replace(
-            "{ brokers: 'localhost:9092' }",
-            "{ brokers: 'x:1', security: { protocol: sasl_ssl } }",
-        );
-        assert!(problems(&yaml).contains("needs a `sasl:` block"));
-
-        let yaml = MINIMAL.replace(
-            "{ brokers: 'localhost:9092' }",
-            "{ brokers: 'x:1', security: { sasl: { mechanism: PLAIN, username_env: U, password_env: P } } }",
-        );
-        assert!(problems(&yaml).contains("would be ignored"));
-
-        let yaml = MINIMAL.replace(
-            "{ brokers: 'localhost:9092' }",
-            "{ brokers: 'x:1', security: { protocol: sasl_ssl, sasl: { mechanism: SCRAM-SHA-512, username_env: U, password_env: P } } }",
-        );
-        assert!(parse(&yaml).is_ok());
+    fn requires_verified_tls_and_paired_credentials() {
+        for tls in [
+            "verify_hostname: false",
+            "cert_file: cert.pem",
+            "key_file: key.pem",
+        ] {
+            let yaml = MINIMAL.replace(
+                "exchange: portal",
+                &format!("exchange: portal, tls: {{ {tls} }}"),
+            );
+            assert!(problems(&yaml).contains("hostname verification"));
+        }
     }
 
     #[test]
@@ -668,7 +730,26 @@ upstreams:
                 )
                 .replace("topic: image", "topic: 'bad topic'"),
         );
-        assert!(msg.contains("not a valid Kafka topic name"), "{msg}");
+        assert!(msg.contains("not a valid portal topic name"), "{msg}");
+    }
+
+    #[test]
+    fn journal_requires_absolute_directory_and_dlq() {
+        for fields in [
+            "retry_journal_dir: /journal",
+            "retry_journal_dir: relative, dead_letter_topic: failures",
+        ] {
+            let yaml = format!("{MINIMAL}processor: {{ {fields} }}");
+            assert!(problems(&yaml).contains("retry_journal_dir"));
+        }
+    }
+
+    #[test]
+    fn dead_letter_topic_must_be_valid_and_separate() {
+        for name in ["image", "request-portal.completions", "bad name", ""] {
+            let yaml = format!("{MINIMAL}processor: {{ dead_letter_topic: '{name}' }}");
+            assert!(problems(&yaml).contains("processor.dead_letter_topic"));
+        }
     }
 
     #[test]
@@ -680,5 +761,96 @@ upstreams:
             )
             .replace("topic: image", "topic: request-portal.completions");
         assert!(problems(&yaml).contains("cannot also be a task topic"));
+    }
+
+    const JOBS: &str = "
+jobs:
+  upstream: media
+  routes:
+    - name: jobs
+      paths: ['/v1/jobs/{job}']
+      probe: '/v1/jobs/{job}'
+      lists: ['/v1/jobs']
+";
+
+    #[test]
+    fn a_jobs_section_loads_with_defaults_and_the_sender_does_not_need_its_upstream() {
+        let c = parse(&format!("{MINIMAL}{JOBS}")).unwrap();
+        let j = c.jobs.unwrap();
+        assert_eq!(j.topic, "request-portal.jobs");
+        assert_eq!(j.heartbeat.0, std::time::Duration::from_secs(1));
+
+        let no_upstream = format!("{MINIMAL}{}", JOBS.replace("  upstream: media\n", ""));
+        parse_with_env(&no_upstream, Path::new("t.yml"), Mode::Sender, &|_| None).unwrap();
+        assert!(problems(&no_upstream).contains("jobs.upstream: the processor needs"));
+        assert!(parse(MINIMAL).unwrap().jobs.is_none());
+    }
+
+    #[test]
+    fn every_problem_of_the_jobs_section_is_reported() {
+        let p = problems(&format!(
+            "{MINIMAL}
+jobs:
+  topic: image
+  upstream: nope
+  concurrency: 0
+  heartbeat: 2s
+  processor_timeout: 3s
+  expected_processors: ['']
+  owner_poll_timeout: 0s
+  max_list_bytes: 1
+  timeout: 0s
+  max_body_bytes: 4MiB
+  routes:
+    - name: jobs
+      paths: ['/v1/jobs/*']
+      probe: '/v1/jobs'
+"
+        ));
+        for expected in [
+            "jobs.topic: \"image\" is already a task topic",
+            "jobs.upstream: \"nope\" is not listed",
+            "jobs.concurrency must be at least 1",
+            "jobs.processor_timeout must be at least twice jobs.heartbeat",
+            "jobs.timeout must be greater than zero",
+            "jobs.owner_poll_timeout must be greater than zero",
+            "jobs.max_list_bytes must fit an empty array",
+            "jobs.expected_processors must contain nonempty processor IDs",
+            "jobs.max_message_bytes must be at least jobs.max_body_bytes",
+            "needs exactly one `{job}` segment",
+            "probe \"/v1/jobs\" must be a literal path",
+        ] {
+            assert!(p.contains(expected), "{expected}\n---\n{p}");
+        }
+        assert!(
+            problems(&format!("{MINIMAL}\njobs: {{ upstream: media }}"))
+                .contains("jobs.routes: at least one")
+        );
+    }
+
+    #[test]
+    fn rabbitmq_transport() {
+        let yaml = include_str!("../../config/rabbitmq.yml");
+        let cfg = parse(yaml).unwrap();
+        let rabbit = cfg.rabbitmq;
+        assert!(rabbit.tls.verify_hostname);
+        assert_eq!(rabbit.max_message_size.0, 16 * 1024 * 1024);
+        for size in ["0", "513MiB"] {
+            assert!(parse(&yaml.replace("16MiB", size)).is_err());
+        }
+        assert!(parse(&yaml.replace("exchange: request-portal", "exchange: amq.topic")).is_err());
+    }
+
+    #[test]
+    fn rejects_obsolete_and_missing_transport_settings() {
+        let missing = MINIMAL.replace("rabbitmq: { url_env: URL, exchange: portal }", "");
+        assert!(parse(&missing).is_err());
+        for extra in [
+            "kafka: {brokers: localhost:9092}",
+            "sender: {reply_partition: 0}",
+            "processor: {consumer_group: old}",
+        ] {
+            assert!(parse(&format!("{MINIMAL}{extra}")).is_err());
+        }
     }
 }

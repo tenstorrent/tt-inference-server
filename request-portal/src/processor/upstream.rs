@@ -39,6 +39,47 @@ type Connector = HttpConnector;
 
 type HyperClient = Client<Connector, Full<Bytes>>;
 
+/// Shared clients for a set of local inference servers.
+pub(super) struct Pool {
+    pub servers: Vec<Upstream>,
+}
+
+impl Pool {
+    pub fn new(cfg: &UpstreamConfig) -> anyhow::Result<Self> {
+        let mut servers = vec![Upstream::new(cfg)?];
+        for url in &cfg.additional_urls {
+            let mut member = cfg.clone();
+            member.url.clone_from(url);
+            servers.push(Upstream::new(&member)?);
+        }
+        Ok(Self { servers })
+    }
+}
+
+/// Each operation stays pinned to its server across HTTP retries.
+pub(super) enum Dispatch {
+    Owner(usize),
+    // Release the worker as soon as HTTP processing ends, before publication.
+    Worker {
+        index: usize,
+        _done: tokio::sync::oneshot::Sender<()>,
+    },
+}
+
+impl Dispatch {
+    fn index(&self) -> usize {
+        match *self {
+            Self::Owner(index) | Self::Worker { index, .. } => index,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Liveness {
+    model_ready: bool,
+    queue_size: u64,
+}
+
 pub struct Upstream {
     client: HyperClient,
     scheme: Scheme,
@@ -58,6 +99,9 @@ pub struct CallResult {
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Bytes,
     pub attempts: u32,
+    /// Set only when the final allowed attempt hit an enabled retry condition.
+    /// Preserve the upstream status even if reading its body fails.
+    pub exhausted: Option<(&'static str, u16)>,
     pub detail: Option<String>,
 }
 
@@ -69,6 +113,7 @@ impl CallResult {
             headers: Vec::new(),
             body: Bytes::new(),
             attempts,
+            exhausted: None,
             detail: Some(detail.into()),
         }
     }
@@ -134,6 +179,55 @@ impl Upstream {
         })
     }
 
+    /// Coalesce the same server across named upstream pools. Preserve base
+    /// paths for distinct services behind one reverse proxy.
+    pub(super) fn endpoint(&self) -> (String, String, u16, String) {
+        let port = self
+            .authority
+            .port_u16()
+            .unwrap_or(if self.scheme == Scheme::HTTPS {
+                443
+            } else {
+                80
+            });
+        (
+            self.scheme.to_string(),
+            self.authority.host().to_ascii_lowercase(),
+            port,
+            self.base_path.clone(),
+        )
+    }
+
+    /// An unavailable, malformed or slow probe cannot grant admission.
+    pub(super) async fn accepts_job(&self, limit: u64) -> bool {
+        let probe = async {
+            let uri = Uri::builder()
+                .scheme(self.scheme.clone())
+                .authority(self.authority.clone())
+                .path_and_query(format!("{}/tt-liveness", self.base_path))
+                .build()?;
+            let mut request = Request::get(uri).body(Full::new(Bytes::new()))?;
+            for (key, value) in &self.overrides {
+                request.headers_mut().insert(key, value.clone());
+            }
+            let response = self.client.request(request).await?;
+            if response.status() != http::StatusCode::OK {
+                return Ok::<bool, anyhow::Error>(false);
+            }
+            let body = Limited::new(response.into_body(), 64 * 1024)
+                .collect()
+                .await
+                .map_err(anyhow::Error::from_boxed)?
+                .to_bytes();
+            let state: Liveness = serde_json::from_slice(&body)?;
+            Ok(state.model_ready && state.queue_size <= limit)
+        };
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), probe).await,
+            Ok(Ok(true))
+        )
+    }
+
     fn request(&self, env: &RequestEnvelope) -> anyhow::Result<Request<Full<Bytes>>> {
         let uri = Uri::builder()
             .scheme(self.scheme.clone())
@@ -162,20 +256,47 @@ impl Upstream {
         h.insert("x-portal-id", id);
         Ok(req)
     }
+}
 
-    /// Run the call. `budget` is the time left before the caller gives up (or
-    /// the topic's own limit, whichever is shorter).
-    pub async fn execute(
+/// Per-call settings shared by owner lookups and generation submissions.
+pub(super) struct Call<'a> {
+    pub retry: &'a RetryConfig,
+    pub budget: Duration,
+    pub max_response_bytes: usize,
+    pub metrics: &'a TopicHandles,
+}
+
+impl Pool {
+    pub(super) async fn execute(
         &self,
+        dispatch: Dispatch,
         env: &RequestEnvelope,
-        retry: &RetryConfig,
-        budget: Duration,
-        max_response_bytes: usize,
-        metrics: &TopicHandles,
+        call: Call<'_>,
+        progress: &mut super::Progress<'_>,
     ) -> CallResult {
+        let Call {
+            retry,
+            budget,
+            max_response_bytes,
+            metrics,
+        } = call;
         let started = Instant::now();
         let left = || budget.saturating_sub(started.elapsed());
-        let mut attempt = 0u32;
+        let mut attempt = match progress.journal.map(|j| &j.state) {
+            Some(super::State::Running(used)) => *used,
+            _ => 0,
+        };
+        progress.attempts = attempt;
+        if attempt >= retry.max_attempts {
+            let mut result = CallResult::failure(
+                Outcome::Internal,
+                502,
+                attempt,
+                "prior execution ended without a recorded response",
+            );
+            result.exhausted = Some(("attempt_outcome_unknown", 502));
+            return result;
+        }
         loop {
             attempt += 1;
             let remaining = left();
@@ -187,50 +308,71 @@ impl Upstream {
                     "the deadline passed before the inference server answered",
                 );
             }
-            let request = match self.request(env) {
+            let server = &self.servers[dispatch.index()];
+            let request = match server.request(env) {
                 Ok(r) => r,
                 Err(e) => {
                     return CallResult::failure(Outcome::Internal, 502, attempt, format!("{e:#}"));
                 }
             };
 
-            let response = match tokio::time::timeout(remaining, self.client.request(request)).await
-            {
-                Err(_) => {
-                    return CallResult::failure(
-                        Outcome::UpstreamTimeout,
-                        504,
-                        attempt,
-                        "the inference server did not answer in time",
-                    );
-                }
-                Ok(Err(e)) => {
-                    let connect = e.is_connect();
-                    if connect && retry.on_connect_error && attempt < retry.max_attempts {
-                        let delay = backoff(retry, attempt, None);
-                        if delay < left() {
-                            metrics.retries_connect.inc();
-                            tokio::time::sleep(delay).await;
-                            continue;
-                        }
+            // Persist the reservation before dispatch. A crash between these
+            // two operations consumes a slot but cannot exceed the budget.
+            if let Some(j) = progress.journal {
+                j.save(super::State::Running(attempt)).await;
+            }
+            progress.attempts = attempt;
+            let remaining = left();
+            if remaining.is_zero() {
+                return CallResult::failure(
+                    Outcome::UpstreamTimeout,
+                    504,
+                    attempt,
+                    "deadline expired while reserving attempt",
+                );
+            }
+            let response =
+                match tokio::time::timeout(remaining, server.client.request(request)).await {
+                    Err(_) => {
+                        return CallResult::failure(
+                            Outcome::UpstreamTimeout,
+                            504,
+                            attempt,
+                            "the inference server did not answer in time",
+                        );
                     }
-                    let why = if connect {
-                        "could not connect to the inference server"
-                    } else {
-                        "the connection to the inference server failed"
-                    };
-                    return CallResult::failure(
-                        Outcome::UpstreamUnreachable,
-                        502,
-                        attempt,
-                        format!("{why}: {}", root_cause(&e)),
-                    );
-                }
-                Ok(Ok(resp)) => resp,
-            };
+                    Ok(Err(e)) => {
+                        let connect = e.is_connect();
+                        if connect && retry.on_connect_error && attempt < retry.max_attempts {
+                            let delay = backoff(retry, attempt, None);
+                            if delay < left() {
+                                tokio::time::sleep(delay).await;
+                                metrics.retries_connect.inc();
+                                continue;
+                            }
+                        }
+                        let why = if connect {
+                            "could not connect to the inference server"
+                        } else {
+                            "the connection to the inference server failed"
+                        };
+                        let mut result = CallResult::failure(
+                            Outcome::UpstreamUnreachable,
+                            502,
+                            attempt,
+                            format!("{why}: {}", root_cause(&e)),
+                        );
+                        if connect && retry.on_connect_error && attempt == retry.max_attempts {
+                            result.exhausted = Some(("connect_error", 502));
+                        }
+                        return result;
+                    }
+                    Ok(Ok(resp)) => resp,
+                };
 
             let status = response.status();
-            if retry.on_status.contains(&status.as_u16()) && attempt < retry.max_attempts {
+            let retryable = retry.on_status.contains(&status.as_u16());
+            if retryable && attempt < retry.max_attempts {
                 let delay = backoff(retry, attempt, retry_after(response.headers()));
                 if delay < left() {
                     // The server said "not now" before doing any work.
@@ -245,7 +387,7 @@ impl Upstream {
             let collected =
                 tokio::time::timeout(left(), Limited::new(body, max_response_bytes).collect())
                     .await;
-            return match collected {
+            let mut result = match collected {
                 Err(_) => CallResult::failure(
                     Outcome::UpstreamTimeout,
                     504,
@@ -279,10 +421,15 @@ impl Upstream {
                             .collect(),
                         body: collected.to_bytes(),
                         attempts: attempt,
+                        exhausted: None,
                         detail: None,
                     }
                 }
             };
+            if retryable && attempt == retry.max_attempts {
+                result.exhausted = Some(("http_status", status.as_u16()));
+            }
+            return result;
         }
     }
 }
@@ -411,6 +558,7 @@ mod tests {
             url: url.into(),
             connect_timeout: Dur::secs(1),
             http2: false,
+            additional_urls: vec![],
             max_idle_per_host: 4,
             idle_timeout: Dur::secs(5),
             headers: headers
@@ -431,7 +579,6 @@ mod tests {
             deadline_ms: 0,
             reply: crate::envelope::ReplyAddress {
                 topic: "c".into(),
-                partition: 0,
                 instance: "s".into(),
             },
             headers: vec![
@@ -453,6 +600,7 @@ mod tests {
                 ),
             ],
             body: Bytes::from_static(b"{}"),
+            job: None,
         }
     }
 
@@ -512,6 +660,7 @@ mod tests {
             url: url.into(),
             connect_timeout: Dur::secs(1),
             http2: false,
+            additional_urls: vec![],
             max_idle_per_host: 1,
             idle_timeout: Dur::secs(1),
             headers: Default::default(),
