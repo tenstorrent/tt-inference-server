@@ -1536,7 +1536,8 @@
       "description": "Test for device liveness checks - runs before all other tests",
       "engines": [
         "media",
-        "forge"
+        "forge",
+        "training"
       ],
       "exclude_categories": [
         "LLM"
