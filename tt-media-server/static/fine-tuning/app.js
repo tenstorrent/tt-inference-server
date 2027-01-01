@@ -63,12 +63,18 @@ function formatTime(ts) {
     return new Date(ts * 1000).toISOString().slice(0, 19).replace('T', ' ');
 }
 
+let serverDeviceType = 'p150';
+
 async function loadOptions() {
     try {
-        const [datasets, models] = await Promise.all([
+        const [datasets, models, catalog] = await Promise.all([
             fetch(`${BASE}/datasets`, { headers: HEADERS }).then(r => r.json()),
             fetch(`${BASE}/models`, { headers: HEADERS }).then(r => r.json()),
+            fetch(`${BASE}/catalog`, { headers: HEADERS }).then(r => r.ok ? r.json() : null).catch(() => null),
         ]);
+        if (catalog && Array.isArray(catalog.clusters) && catalog.clusters.length > 0 && catalog.clusters[0].id) {
+            serverDeviceType = catalog.clusters[0].id;
+        }
 
         const sel = $('dataset_id');
         sel.innerHTML = '';
@@ -101,10 +107,11 @@ async function submitJob(e) {
 
     // Nested TrainingRequest schema mapped onto ttml.jobs.
     const body = {
+        device_type: serverDeviceType,
         model: {
             lora: {
                 r: parseInt($('lora_r').value),
-                alpha: parseInt($('lora_alpha').value),
+                alpha: parseFloat($('lora_alpha').value),
                 target_modules: $('lora_target_modules').value.split(',').map(s => s.trim()).filter(Boolean),
                 task_type: $('lora_task_type').value,
             },

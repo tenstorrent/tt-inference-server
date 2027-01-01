@@ -17,7 +17,7 @@ LABEL org.opencontainers.image.source=https://github.com/tenstorrent/tt-inferenc
 
 ARG DEBIAN_FRONTEND=noninteractive
 # default commit sha, override with --build-arg TT_METAL_COMMIT_SHA_OR_TAG=<sha>
-ARG TT_METAL_COMMIT_SHA_OR_TAG=e4337fd034be02b7eaafd49d8304ff420f7d2b5a
+ARG TT_METAL_COMMIT_SHA_OR_TAG=d14af0455d02c6d19cfd8c89b6d9006b608c805e
 # --build-arg BUILD_TT_TRAIN=true also builds tt-train (ttml) for the
 # ttml-training runner, which needs a tt-metal commit with ttml.jobs.
 ARG BUILD_TT_TRAIN=false
@@ -324,7 +324,7 @@ LABEL org.opencontainers.image.source=https://github.com/tenstorrent/tt-inferenc
 
 # Reuse all args and environment variables
 ARG DEBIAN_FRONTEND=noninteractive
-ARG TT_METAL_COMMIT_SHA_OR_TAG=e4337fd034be02b7eaafd49d8304ff420f7d2b5a
+ARG TT_METAL_COMMIT_SHA_OR_TAG=d14af0455d02c6d19cfd8c89b6d9006b608c805e
 ARG CONTAINER_APP_UID=1000
 ARG CONTAINER_APP_USERNAME=container_app_user
 ARG HOME_DIR=/home/${CONTAINER_APP_USERNAME}

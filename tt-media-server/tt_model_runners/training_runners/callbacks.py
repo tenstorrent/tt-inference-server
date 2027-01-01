@@ -273,18 +273,30 @@ class CheckpointCallback(JobCallback):
                 "id": os.path.basename(os.path.normpath(path)),
                 "step": step,
                 "epoch": self._epoch(trainer),
-                "metrics": self._checkpoint_metrics(step),
+                "metrics": self._checkpoint_metrics(step, trainer),
                 "created_at": time.time(),
             }
         )
 
-    def _checkpoint_metrics(self, step: int) -> dict:
+    def _checkpoint_metrics(self, step: int, trainer=None) -> dict:
         metrics = {}
         if self._metrics.last_train_loss is not None and (
             self._metrics.last_train_loss_step is None
             or self._metrics.last_train_loss_step == step
         ):
             metrics["train_loss"] = round(self._metrics.last_train_loss, 6)
+        elif self._metrics._window_steps > 0:
+            # Specialized trainers without config.max_steps run on_save before on_train_end
+            # flushes the final partial window.
+            metrics["train_loss"] = round(
+                self._metrics._window_loss / self._metrics._window_steps, 6
+            )
+        elif trainer is not None:
+            raw_metrics = getattr(trainer, "metrics", None)
+            if isinstance(raw_metrics, dict) and isinstance(
+                raw_metrics.get("train_loss"), (int, float)
+            ):
+                metrics["train_loss"] = round(float(raw_metrics["train_loss"]), 6)
         if self._metrics.last_val_loss is not None and (
             self._metrics.last_val_loss_step is None
             or self._metrics.last_val_loss_step == step

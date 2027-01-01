@@ -136,15 +136,36 @@ class TestTrainingModel:
 
 
 class TestRunnerEnvironment:
-    @pytest.mark.parametrize("device_id, described", [("0", True), ("0,1", False)])
+    @pytest.mark.parametrize(
+        "device, device_id, expected_desc",
+        [
+            ("p150", "0", "p150_mesh_graph_descriptor.textproto"),
+            ("p300", "0", "p150_mesh_graph_descriptor.textproto"),
+            ("p300", "0,1", None),
+            ("p300x2", "0", "p150_mesh_graph_descriptor.textproto"),
+            ("p300x2", "0,1,2,3", None),
+            ("p150x4", "0", "p150_mesh_graph_descriptor.textproto"),
+            ("p150x4", "0,1,2,3", None),
+            ("p150x8", "0", "p150_mesh_graph_descriptor.textproto"),
+        ],
+    )
     def test_a_training_worker_on_one_chip_of_a_board_gets_the_mesh_descriptor(
-        self, monkeypatch, device_id, described
+        self, monkeypatch, device, device_id, expected_desc
     ):
         import utils.runner_utils as runner_utils
 
+        assert (
+            runner_utils._BH_DEVICE_MESH_DESCRIPTORS["p150x4"]
+            == "p150_x4_mesh_graph_descriptor.textproto"
+        )
+        assert (
+            runner_utils._BH_DEVICE_MESH_DESCRIPTORS["p150x8"]
+            == "p150_x8_mesh_graph_descriptor.textproto"
+        )
+
         settings = MagicMock()
         settings.model_runner = ModelRunners.TTML_TRAINING.value
-        settings.device = "p300"
+        settings.device = device
         settings.is_galaxy = False
         settings.enable_telemetry = False
         settings.default_throttle_level = None
@@ -152,7 +173,10 @@ class TestRunnerEnvironment:
         monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
         with patch.object(runner_utils, "set_torch_thread_limits"):
             runner_utils.setup_runner_environment(device_id)
-        assert ("TT_MESH_GRAPH_DESC_PATH" in os.environ) == described
+        if expected_desc is None:
+            assert "TT_MESH_GRAPH_DESC_PATH" not in os.environ
+        else:
+            assert os.environ["TT_MESH_GRAPH_DESC_PATH"].endswith(f"/{expected_desc}")
         monkeypatch.delenv("TT_MESH_GRAPH_DESC_PATH", raising=False)
         monkeypatch.delenv("TT_VISIBLE_DEVICES", raising=False)
 

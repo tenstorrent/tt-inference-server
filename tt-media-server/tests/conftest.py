@@ -564,9 +564,11 @@ def _install_ttml_stubs():
         return preset
 
     def presets():
+        load_plugins()
         return [presets_registry[name] for name in sorted(presets_registry)]
 
     def get_preset(name):
+        load_plugins()
         try:
             return presets_registry[name]
         except KeyError:
@@ -575,6 +577,7 @@ def _install_ttml_stubs():
             ) from None
 
     def find_presets(model, device_type, method, *, strategy=None):
+        load_plugins()
         return [
             p
             for p in presets()
@@ -688,7 +691,10 @@ def _install_ttml_stubs():
             if preset.allowed_lora_targets is not None:
                 allowed = set(preset.allowed_lora_targets)
                 disallowed = sorted(
-                    t for t in raw_lora.get("target_modules", []) if t not in allowed
+                    t
+                    for t in raw_lora.get("target_modules", [])
+                    if t.strip() not in allowed
+                    and t.strip().rsplit(".", 1)[-1] not in allowed
                 )
                 if disallowed:
                     raise ValueError(

@@ -243,13 +243,18 @@ class TtmlTrainingRunner(BaseDeviceRunner):
             presets.append(entry)
         path = training_presets_path()
         directory = os.path.dirname(path) or "."
+        tmp = None
         try:
             os.makedirs(directory, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
             with os.fdopen(fd, "w") as f:
                 json.dump(presets, f, indent=2)
             os.replace(tmp, path)
+            tmp = None
         except OSError as error:
+            if tmp:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
             self.logger.warning(
                 f"could not write the training presets to {path}: {error}"
             )
@@ -440,11 +445,15 @@ class TtmlTrainingRunner(BaseDeviceRunner):
                 optimizer.type.lower(), optimizer.type
             )
         optimizer_block = dict(optimizer.options)
-        if "lr" in optimizer.model_fields_set or "lr" not in pinned_opt_opts:
+        no_top_level_lr = {"MuonWithAdamW", "NoOp"}
+        no_top_level_wd = {"MuonComposite", "MuonWithAdamW", "NoOp"}
+        if "lr" in optimizer.model_fields_set or (
+            "lr" not in pinned_opt_opts and effective_opt_type not in no_top_level_lr
+        ):
             optimizer_block["lr"] = optimizer.lr
         if "weight_decay" in optimizer.model_fields_set or (
             "weight_decay" not in pinned_opt_opts
-            and effective_opt_type != "MuonComposite"
+            and effective_opt_type not in no_top_level_wd
         ):
             optimizer_block["weight_decay"] = optimizer.weight_decay
         if optimizer.type is None:

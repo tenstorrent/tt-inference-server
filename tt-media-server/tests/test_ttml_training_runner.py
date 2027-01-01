@@ -1713,3 +1713,43 @@ class TestCheckpointCallback:
             control_cb.on_step_end(
                 trainer, 2, metrics=MappingProxyType({"train_loss": float("nan")})
             )
+
+    def test_final_checkpoint_keeps_train_loss_when_specialized_trainer_omits_max_steps(
+        self,
+    ):
+        from tt_model_runners.training_runners.callbacks import (
+            CheckpointCallback,
+            JobMetricsCallback,
+        )
+
+        request = _request(metrics={"train": {"frequency": 5}})
+        request._training_checkpoints = []
+        metrics_cb = JobMetricsCallback(MagicMock())
+        ckpt_cb = CheckpointCallback(MagicMock(), metrics_cb)
+        metrics_cb.bind(request)
+        ckpt_cb.bind(request)
+        trainer = _fake_trainer(step=0, max_steps=None)
+        metrics_cb.on_train_begin(trainer)
+        for step, loss in ((1, 4.0), (2, 2.0)):
+            trainer.step = step
+            metrics_cb.on_step_end(trainer, step, loss, 1e-4)
+        ckpt_cb.on_save(trainer, 2, "/out/ckpt-step-2")
+        assert request._training_checkpoints[-1]["metrics"]["train_loss"] == 3.0
+
+    def test_muon_with_adamw_noop_omit_unused_defaults_and_write_presets_cleans_tmp(
+        self, tmp_path, monkeypatch, runner
+    ):
+        # MuonWithAdamW and NoOp do not receive unsolicited top-level lr / weight_decay.
+        for opt_type, opts in (
+            ("MuonWithAdamW", {"muon": {"lr": 0.02}, "adamw": {"lr": 3e-4}}),
+            ("NoOp", {}),
+        ):
+            req = _request(optimizer={"type": opt_type, "options": opts})
+            opt_cfg = runner._validate(req)["training_config"]["optimizer"]
+            assert "lr" not in opt_cfg and "weight_decay" not in opt_cfg
+
+        # _write_presets removes its temporary file if os.replace fails.
+        monkeypatch.setenv("TRAINING_STORE_ROOT", str(tmp_path))
+        with patch("os.replace", side_effect=OSError("disk full")):
+            runner._write_presets()
+        assert list(tmp_path.glob("*.tmp")) == []
